@@ -1,6 +1,7 @@
 #include "device_manager.h"
 #include "device_defs.h"
 #include <QDateTime>
+#include <QScopedValueRollback>
 #include "location_reader.h"
 #include "core.h"
 extern Core core;
@@ -122,6 +123,22 @@ QList<DevQProperty *> DeviceManager::getDevList(BoardVersion ver) {
     }
 
     return list;
+}
+
+void DeviceManager::autopilotFrameInput(QUuid uuid, Parsers::FrameParser frame)
+{
+    QScopedValueRollback<bool> source(processingAutopilot_, true);
+    frameInput(uuid, nullptr, frame);
+}
+
+void DeviceManager::setAutopilotNavigationState(bool position, bool speed, bool heading, bool transport)
+{
+    autopilotSpeedFresh_ = speed;
+    if (!speed && vruSpeedAutopilot_) vru_.velocityH = NAN;
+    if (!transport && vruModeAutopilot_) { vru_.armState = -1; vru_.flightMode = -1; }
+    if (!transport && vruPowerAutopilot_) { vru_.voltage = NAN; vru_.current = NAN; }
+    emit vruChanged();
+    emit autopilotNavigationStateChanged(position, speed, heading);
 }
 
 void DeviceManager::frameInput(QUuid uuid, Link* link, Parsers::FrameParser frame)
@@ -378,16 +395,22 @@ void DeviceManager::frameInput(QUuid uuid, Link* link, Parsers::FrameParser fram
 
                 if(mavlink_frame.msgId() == MAVLink_MSG_GLOBAL_POSITION_INT::getID()) {
                     MAVLink_MSG_GLOBAL_POSITION_INT pos = mavlink_frame.read<MAVLink_MSG_GLOBAL_POSITION_INT>();
-                    if (pos.isValid()) {
-                        emit positionComplete(pos.latitude(), pos.longitude(), pos.time_boot_msec()/1000, (pos.time_boot_msec()%1000)*1e6);
-                        emit gnssVelocityComplete(pos.velocityH(), 0);
-                        vru_.velocityH = pos.velocityH();
+                    if (processingAutopilot_ || pos.isValid()) {
+                        if (processingAutopilot_)
+                            emit autopilotPositionComplete(pos.latitude(), pos.longitude(), pos.time_boot_msec()/1000, (pos.time_boot_msec()%1000)*1000000U);
+                        else
+                            emit positionComplete(pos.latitude(), pos.longitude(), pos.time_boot_msec()/1000, (pos.time_boot_msec()%1000)*1000000U);
+                        const float speed = processingAutopilot_ && !autopilotSpeedFresh_ ? NAN : pos.velocityH();
+                        emit gnssVelocityComplete(speed, 0);
+                        vruSpeedAutopilot_ = processingAutopilot_;
+                        vru_.velocityH = speed;
                         emit vruChanged();
                     }
                 }
 
                 if (mavlink_frame.msgId() == 0) { // SYS_STATUS
                     MAVLink_MSG_HEARTBEAT heartbeat = mavlink_frame.read<MAVLink_MSG_HEARTBEAT>();
+                    vruModeAutopilot_ = processingAutopilot_;
                     vru_.armState = (int)heartbeat.isArmed();
                     int flight_mode = (int)heartbeat.customMode();
                     if (flight_mode != vru_.flightMode) {
@@ -401,6 +424,7 @@ void DeviceManager::frameInput(QUuid uuid, Link* link, Parsers::FrameParser fram
 
                 if (mavlink_frame.msgId() == 147) { // BATTERY_STATUS
                     MAVLink_MSG_BATTERY_STATUS battery_status = mavlink_frame.read<MAVLink_MSG_BATTERY_STATUS>();
+                    vruPowerAutopilot_ = processingAutopilot_;
                     vru_.voltage = battery_status.voltage();
                     vru_.current = battery_status.current();
                     emit vruChanged();
@@ -413,8 +437,11 @@ void DeviceManager::frameInput(QUuid uuid, Link* link, Parsers::FrameParser fram
                     const float pitch = attitude.pitchDeg();
                     const float roll = attitude.rollDeg();
 
-                    if (!qFuzzyIsNull(yaw) || !qFuzzyIsNull(pitch) || !qFuzzyIsNull(roll)) {
-                        emit attitudeComplete(yaw, attitude.pitchDeg(), attitude.rollDeg());
+                    if (processingAutopilot_) {
+                        // A north-facing, level boat has a valid all-zero attitude.
+                        emit autopilotAttitudeComplete(yaw, pitch, roll);
+                    } else if (!qFuzzyIsNull(yaw) || !qFuzzyIsNull(pitch) || !qFuzzyIsNull(roll)) {
+                        emit attitudeComplete(yaw, pitch, roll);
                     }
                 }
 #ifndef SEPARATE_READING

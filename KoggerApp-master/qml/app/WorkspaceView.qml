@@ -619,6 +619,27 @@ Item {
                 function onNodesChanged() { scene3dView._pushUsblNodes() }
             }
 
+            Rectangle {
+                anchors.top: parent.top
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.topMargin: 8
+                width: Math.min(parent.width - 24, 460)
+                height: staleNavigationLabel.implicitHeight + 16
+                visible: dataset.liveNavigationStale
+                color: "#dd302b20"
+                radius: 6
+                z: 11
+                Text {
+                    id: staleNavigationLabel
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    text: dataset.liveNavigationStatus
+                    color: "#ffe6a0"
+                    wrapMode: Text.WordWrap
+                    horizontalAlignment: Text.AlignHCenter
+                }
+            }
+
             // Read-only live points from the lake chosen by STM32. Uses the same
             // camera/projection as the existing map; no separate map or editable contacts.
             Canvas {

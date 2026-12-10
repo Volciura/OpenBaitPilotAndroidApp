@@ -45,6 +45,8 @@ public slots:
 
     void initStreamList();
     void frameInput(QUuid uuid, Link* link, Parsers::FrameParser frame);
+    void autopilotFrameInput(QUuid uuid, Parsers::FrameParser frame);
+    void setAutopilotNavigationState(bool position, bool speed, bool heading, bool transport);
     void openFile(QString filePath);
 #ifdef SEPARATE_READING
     void closeFile(bool onOpen = false);
@@ -110,6 +112,9 @@ signals:
     void eventComplete(int timestamp, int id, int unixt);
     void rangefinderComplete(const ChannelId& channelId, float distance);
     void positionComplete(double lat, double lon, uint32_t date, uint32_t time);
+    void autopilotPositionComplete(double lat, double lon, uint32_t date, uint32_t time);
+    void autopilotAttitudeComplete(float yaw, float pitch, float roll);
+    void autopilotNavigationStateChanged(bool position, bool speed, bool heading);
     void positionCompleteRTK(Position position);
     void depthComplete(float depth);
     void gnssVelocityComplete(double hSpeed, double course);
@@ -175,6 +180,8 @@ private:
     };
 
     VruData vru_;
+    bool processingAutopilot_ = false, autopilotSpeedFresh_ = false;
+    bool vruSpeedAutopilot_ = false, vruModeAutopilot_ = false, vruPowerAutopilot_ = false;
     DevQProperty* lastDevs_;
     DevQProperty* lastDevice_;
     Link* mavlinkLink_;

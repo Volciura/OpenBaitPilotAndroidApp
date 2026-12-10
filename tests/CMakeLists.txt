@@ -27,3 +27,9 @@ if(EXISTS "${OBP_FIRMWARE_DIR}/Core/Src/bridge_protocol.c")
     target_link_libraries(waypoint_sync_test PRIVATE firmware_protocol Qt6::Core Qt6::Network Qt6::Test)
     add_test(NAME waypoint_sync COMMAND waypoint_sync_test)
 endif()
+
+add_executable(navigation_freshness_test navigation_freshness_test.cpp
+    ../KoggerApp-master/src/autopilot_bridge.cpp ../KoggerApp-master/src/autopilot_bridge.h)
+target_include_directories(navigation_freshness_test PRIVATE ../KoggerApp-master/src)
+target_link_libraries(navigation_freshness_test PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+add_test(NAME navigation_freshness COMMAND navigation_freshness_test)

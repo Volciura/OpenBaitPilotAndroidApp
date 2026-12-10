@@ -2479,6 +2479,14 @@ void GraphicsScene3dView::setDataset(Dataset *dataset)
     }
 
     datasetPtr_ = dataset;
+    QObject::connect(datasetPtr_, &Dataset::liveNavigationChanged, this, [this]() {
+        if (!datasetPtr_->liveNavigationArrowValid()) {
+            navigationArrow_->setLiveDataValid(false);
+            positionsLive_ = false;
+            positionsLiveTimer_->stop();
+            cancelFollowReturn();
+        }
+    }, Qt::QueuedConnection);
     datasetState_ = static_cast<int>(datasetPtr_->getState());
     setSyncEpochIndex(-1);
 
@@ -3384,8 +3392,8 @@ void GraphicsScene3dView::onPositionAdded(uint64_t indx)
         return;
     }
 
-    positionsLive_ = true;
-    positionsLiveTimer_->start();
+    positionsLive_ = datasetPtr_->isValidBoatCoordinate();
+    if (positionsLive_) positionsLiveTimer_->start();
 
     boatTrack_->onPositionAdded(indx); // сюда лодка
 
@@ -3396,7 +3404,9 @@ void GraphicsScene3dView::onPositionAdded(uint64_t indx)
     }
 
     QVector3D boatPosVec3D = QVector3D(boatPos.ned.n, boatPos.ned.e, !isfinite(boatPos.ned.d) ? 0.f : boatPos.ned.d);
-    if (std::isfinite(lastYaw)) {
+    const bool validArrow = datasetPtr_->liveNavigationArrowValid() && std::isfinite(lastYaw);
+    navigationArrow_->setLiveDataValid(validArrow);
+    if (validArrow) {
         navigationArrow_->setPositionAndAngle(boatPosVec3D, lastYaw - 90.f); // сюда лодка
     }
 

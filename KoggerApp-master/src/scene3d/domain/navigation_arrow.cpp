@@ -40,6 +40,14 @@ void NavigationArrow::setPositionAndAngle(const QVector3D& position, float degAn
     Q_EMIT changed();
 }
 
+void NavigationArrow::setLiveDataValid(bool valid)
+{
+    auto* r = RENDER_IMPL(NavigationArrow);
+    if (r->liveDataValid_ == valid) return;
+    r->liveDataValid_ = valid;
+    Q_EMIT changed();
+}
+
 void NavigationArrow::resetPositionAndAngle()
 {
     auto* r = RENDER_IMPL(NavigationArrow);
@@ -294,7 +302,7 @@ void NavigationArrow::NavigationArrowRenderImplementation::render(QOpenGLFunctio
                                                                   const QMatrix4x4 &mvp,
                                                                   const QMap<QString, std::shared_ptr<QOpenGLShaderProgram> > &shaderProgramMap) const
 {
-    if (!m_isVisible) {
+    if (!m_isVisible || !liveDataValid_) {
         return;
     }
 

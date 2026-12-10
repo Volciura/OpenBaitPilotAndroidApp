@@ -149,7 +149,12 @@ private slots:
                     uint8_t batch[OBP_TUNNEL_BATCH_MAX];
                     size_t wireSize=obp_tunnel_pack(out,n,++transfer,1,1,255,190,&seq,batch);
                     QByteArray reply(reinterpret_cast<char*>(batch),int(wireSize)); ++replies;
+                    uint8_t gpsRaw[30]={0}, gpsFrame[OBP_MAV_FRAME_MAX];
+                    gpsRaw[28]=2; // Position is live only with a valid GPS_RAW_INT fix.
+                    size_t gpsSize=obp_mav_pack(24,gpsRaw,sizeof(gpsRaw),1,1,&seq,gpsFrame);
+                    server.writeDatagram(reinterpret_cast<char*>(gpsFrame),gpsSize,clientAddress,clientPort);
                     uint8_t nav[28]={0}, navFrame[OBP_MAV_FRAME_MAX];
+                    obp_w32(nav,uint32_t(replies));
                     obp_w32(nav+4,503403635); obp_w32(nav+8,285354903);
                     size_t navSize=obp_mav_pack(33,nav,sizeof(nav),1,1,&seq,navFrame);
                     server.writeDatagram(reinterpret_cast<char*>(navFrame),navSize,clientAddress,clientPort);

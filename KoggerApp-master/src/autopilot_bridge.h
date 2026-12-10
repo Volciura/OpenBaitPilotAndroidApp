@@ -1,6 +1,7 @@
 #pragma once
 #include <QObject>
 #include "obp_mavlink.h"
+#include "autopilot_navigation_state.h"
 #include <QVariantMap>
 #include <QUdpSocket>
 #include <QTimer>
@@ -36,12 +37,16 @@ public:
     Q_INVOKABLE void stop();
 signals:
     void navigationFrame(QByteArray frame);
+    void navigationStateChanged(bool position, bool speed, bool heading, bool transport);
     void waypointsChanged();
     void profileChanged();
     void statusChanged();
     void homeAnchorChanged();
 private:
     void consumeMavlink(const QByteArray &bytes);
+    void publishNavigationState(bool reset = false);
+    AutopilotNavigationState navigation_;
+    unsigned publishedNavigationState_ = 0;
     void sendPending();
     ObpMavParser mavParser_{};
     ObpTunnelRx tunnelRx_{};

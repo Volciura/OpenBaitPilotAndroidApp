@@ -34,6 +34,7 @@ public:
         float angle_ = 0.0f;
         int size_ = 1;
         Shape shape_ = Shape::Arrow;
+        bool liveDataValid_ = true;
 
         QVector<QVector3D> arrowVertices_;
         QVector<QVector3D> arrowNormals_;
@@ -51,6 +52,7 @@ public:
     explicit NavigationArrow(QObject *parent = nullptr);
     void setPositionAndAngle(const QVector3D& position, float degAngle);
     void resetPositionAndAngle();
+    void setLiveDataValid(bool valid);
     void setSize(int size);
     void setShape(int shape);
     void setIsDatasetExist(bool state);

@@ -397,9 +397,11 @@ int main(int argc, char *argv[])
             parser.setContext(reinterpret_cast<uint8_t*>(bytes.data()),bytes.size());
             while(parser.availContext()>0) {
                 parser.process();
-                if(parser.isComplete()) navigationWorker->frameInput(autopilotUuid,nullptr,parser);
+                if(parser.isComplete()) navigationWorker->autopilotFrameInput(autopilotUuid,parser);
             }
         },Qt::QueuedConnection);
+    QObject::connect(&autopilotBridge, &AutopilotBridge::navigationStateChanged, navigationWorker,
+        &DeviceManager::setAutopilotNavigationState, Qt::QueuedConnection);
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("autopilotBridge", &autopilotBridge);
     engine.addImportPath("qrc:/");

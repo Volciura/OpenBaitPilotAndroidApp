@@ -101,7 +101,7 @@ int Dataset::getLastBottomTrackEpoch() const
 
 float Dataset::getLastArtificalYaw() const
 {
-    return lastAYaw_;
+    return liveNavigation_.arrowStale() ? NAN : lastAYaw_;
 }
 
 float Dataset::getLastArtificaPitch() const
@@ -616,6 +616,18 @@ void Dataset::addDVLSolution(IDBinDVL::DVLSolution dvlSolution) {
 
 void Dataset::addAtt(float yaw, float pitch, float roll)
 {
+    addAttImpl(false, yaw, pitch, roll);
+}
+
+void Dataset::addAutopilotAtt(float yaw, float pitch, float roll)
+{
+    addAttImpl(true, yaw, pitch, roll);
+}
+
+void Dataset::addAttImpl(bool autopilot, float yaw, float pitch, float roll)
+{
+    if (std::isfinite(yaw)) liveNavigation_.headingReceived(autopilot);
+    emit liveNavigationChanged();
     lastYaw_ = yaw;
     lastPitch_ = pitch;
     lastRoll_ = roll;
@@ -697,6 +709,34 @@ void Dataset::addAtt(float yaw, float pitch, float roll)
 
 void Dataset::addPosition(double lat, double lon, uint32_t unix_time, int32_t nanosec)
 {
+    addPositionImpl(false, lat, lon, unix_time, nanosec);
+}
+
+void Dataset::addAutopilotPosition(double lat, double lon, uint32_t unixTime, uint32_t nanosec)
+{
+    addPositionImpl(true, lat, lon, unixTime, int32_t(nanosec));
+}
+
+void Dataset::setAutopilotNavigationState(bool position, bool speed, bool heading)
+{
+    liveNavigation_.update(position, speed, heading);
+    emit liveNavigationChanged();
+    emit lastPositionChanged();
+    emit speedChanged();
+    emit attitudeUpdated();
+}
+
+QString Dataset::liveNavigationStatus() const
+{
+    if (liveNavigation_.positionStale())
+        return tr("Нет свежего GPS кораблика. Трек показывает предыдущие положения.");
+    if (liveNavigation_.headingStale())
+        return tr("Курс кораблика устарел. Направление на карте скрыто.");
+    return {};
+}
+
+void Dataset::addPositionImpl(bool autopilot, double lat, double lon, uint32_t unix_time, int32_t nanosec)
+{
     if (activeZeroing_) {
         return;
     }
@@ -713,6 +753,9 @@ void Dataset::addPosition(double lat, double lon, uint32_t unix_time, int32_t na
         }
 
         tryResetDataset(pos.lla.latitude, pos.lla.longitude);
+        liveNavigation_.positionReceived(autopilot);
+        emit liveNavigationChanged();
+        emit attitudeUpdated(); // Ownership can invalidate a previous track's displayed heading.
 
         markDataAvailable(hasPositionData_);
 
@@ -1130,6 +1173,11 @@ void Dataset::softResetDataset() // for long-distance camera movement
 
 void Dataset::resetRenderBuffers()
 {
+    liveNavigation_.positionAutopilot = liveNavigation_.headingAutopilot = false;
+    liveNavigation_.headingForAutopilot = false;
+    lastYaw_ = lastPitch_ = lastRoll_ = NAN;
+    emit attitudeUpdated();
+    emit liveNavigationChanged();
     clearTileEpochIndex();
     pool_.clear();
     pool_.shrink_to_fit();//

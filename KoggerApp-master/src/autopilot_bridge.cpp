@@ -93,6 +93,7 @@ void AutopilotBridge::start() {
     if (running()) { protocolTimer_.start(); newSession(); }
 }
 void AutopilotBridge::stop() {
+    publishNavigationState(true);
     resetAnchor();
     protocolTimer_.stop();
     mavParser_={}; tunnelRx_={};
@@ -122,6 +123,7 @@ void AutopilotBridge::clearWaypoints() {
     if(!waypoints_.isEmpty()) { waypoints_.clear(); emit waypointsChanged(); }
 }
 void AutopilotBridge::newSession() {
+    publishNavigationState(true);
     resetAnchor();
     clearWaypoints(); incoming_.clear(); stagedPoints_.clear(); dropping_=false;
     handshaken_=false; sequence_=0;
@@ -229,6 +231,8 @@ void AutopilotBridge::handleAnchorFrame(quint16 result,const QByteArray &data) {
 }
 void AutopilotBridge::protocolTick() {
     const qint64 now=protocolClock_.elapsed();
+    navigation_.tick(uint32_t(now));
+    publishNavigationState();
     if(homeAnchorBusy() && now-anchorStartedAt_>10000) {
         pending_.clear(); anchorKnown_=false;
         finishAnchor(QStringLiteral("Сохранение не подтверждено. Подключитесь и проверьте значение."));
@@ -328,9 +332,21 @@ void AutopilotBridge::consumeMavlink(const QByteArray &bytes) {
                 incoming_.clear(); dropping_=false;
                 consume(QByteArray(reinterpret_cast<const char*>(tunnelRx_.bytes),int(length)));
             }
-        } else {
-            emit navigationFrame(QByteArray(reinterpret_cast<const char*>(frame),int(n)));
+        } else if (handshaken_) {
+            const bool accepted = navigation_.feed(frame, now);
+            publishNavigationState();
+            if (accepted) emit navigationFrame(QByteArray(reinterpret_cast<const char*>(frame),int(n)));
         }
     }
     emit statusChanged();
+}
+
+void AutopilotBridge::publishNavigationState(bool reset) {
+    if (reset) navigation_.reset();
+    const unsigned state = unsigned(navigation_.position) | unsigned(navigation_.speed) << 1 |
+        unsigned(navigation_.heading) << 2 | unsigned(navigation_.transport) << 3;
+    if (reset || state != publishedNavigationState_) {
+        publishedNavigationState_ = state;
+        emit navigationStateChanged(navigation_.position, navigation_.speed, navigation_.heading, navigation_.transport);
+    }
 }

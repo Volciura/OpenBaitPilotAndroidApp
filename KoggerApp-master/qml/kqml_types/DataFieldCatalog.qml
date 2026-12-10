@@ -140,7 +140,7 @@ QtObject {
         case "btDepth":   return !!(ds && ds.isLastBottomTrackDepthValid)
         case "speed":     return !!(ds && ds.isSpeedValid && ds.isBoatCoordinateValid)
         case "coord":     return !!(ds && ds.isBoatCoordinateValid)
-        case "selPoint":  return !!(ds && ds.isActiveContactIndxValid)
+        case "selPoint":  return !!(ds && ds.isActiveContactIndxValid && ds.isBoatCoordinateValid)
         case "temp":      return !!(ds && ds.isLastTempValid)
         case "apSpeed":   return _autopilotValid(dmw) && !isNaN(dmw.vruVelocityH)
         case "apVoltage": return _autopilotValid(dmw) && !isNaN(dmw.vruVoltage)
@@ -170,7 +170,7 @@ QtObject {
         case "coord":
             return (ds && ds.isBoatCoordinateValid) ? (_dms(ds.boatLatitude, true) + "\n" + _dms(ds.boatLongitude, false)) : "—"
         case "selPoint":
-            return (ds && ds.isActiveContactIndxValid) ? (ds.distToContact.toFixed(1) + " " + qsTr("m") + "\n" + ds.angleToContact.toFixed(1) + "°") : "—"
+            return (ds && ds.isActiveContactIndxValid && ds.isBoatCoordinateValid) ? (ds.distToContact.toFixed(1) + " " + qsTr("m") + "\n" + (isNaN(ds.angleToContact) ? "—" : ds.angleToContact.toFixed(1) + "°")) : "—"
         case "temp":
             return (ds && ds.isLastTempValid) ? (ds.lastTemp.toFixed(1) + " °C") : "—"
         case "apSpeed":

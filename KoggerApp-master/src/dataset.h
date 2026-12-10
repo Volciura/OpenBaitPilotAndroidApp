@@ -1,4 +1,5 @@
 #pragma once
+#include "autopilot_navigation_state.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -39,6 +40,8 @@ public:
         kConnection
     };
 
+    Q_PROPERTY(QString liveNavigationStatus READ liveNavigationStatus NOTIFY liveNavigationChanged)
+    Q_PROPERTY(bool liveNavigationStale READ liveNavigationStale NOTIFY liveNavigationChanged)
     Q_PROPERTY(float boatLatitude             READ getBoatLatitude          NOTIFY lastPositionChanged)
     Q_PROPERTY(float boatLongitude            READ getBoatLongitude         NOTIFY lastPositionChanged)
     Q_PROPERTY(float distToContact            READ getDistToContact         NOTIFY lastPositionChanged)
@@ -304,6 +307,7 @@ public:
     float getLastArtificalRoll() const;
 
     float tryRetLastValidYaw() const {
+        if (liveNavigation_.arrowStale()) return NAN;
         if (isfinite(_lastYaw)) {
             return _lastYaw;
         }
@@ -314,7 +318,7 @@ public:
     }
 
     float getLastYaw() const {
-        return _lastYaw;
+        return liveNavigation_.headingStale() ? NAN : _lastYaw;
     }
 
     float getLastTemp() {
@@ -373,9 +377,9 @@ public slots:
 
 public:
     bool  isValidActiveContactIndx() const { return activeContactIndx_ != -1;  };
-    bool  isValidBoatCoordinate() const    { return !qFuzzyIsNull(boatLatitute_) || !qFuzzyIsNull(boatLongitude_); };
+    bool  isValidBoatCoordinate() const    { return liveNavigation_.positionAutopilot ? liveNavigation_.positionFresh : (!qFuzzyIsNull(boatLatitute_) || !qFuzzyIsNull(boatLongitude_)); };
     bool  isValidLastDepth() const         { return !qFuzzyIsNull(lastDepth_); };
-    bool isValidSpeed() const              { return isfinite(speed_) /*&& !qFuzzyIsNull(speed_)*/; };
+    bool isValidSpeed() const              { return !liveNavigation_.speedStale() && isfinite(speed_); };
     bool isValidSimpleNavV2() const        { return simpleNavV2Valid_; };
     int simpleNavV2GnssFixType() const     { return static_cast<int>(simpleNavV2GnssFixType_); };
     int simpleNavV2NumSats() const         { return static_cast<int>(simpleNavV2NumSats_); };
@@ -397,14 +401,14 @@ public:
     float getBoatLatitude() const          { return boatLatitute_;             };
     float getBoatLongitude() const         { return boatLongitude_;            };
     float getDistToContact() const         { return distToActiveContact_;      };
-    float getAngleToContact() const        { return angleToActiveContact_;     };
+    float getAngleToContact() const        { return liveNavigation_.arrowStale() ? NAN : angleToActiveContact_;     };
     float getLastDepth() const             { return lastDepth_;                };
     float getSpeed() const                 { return speed_;                    };
 
     bool hasChartData() const       { return hasChartData_;       };
     bool hasRangefinderData() const { return hasRangefinderData_; };
     bool hasAttitudeData() const    { return hasAttitudeData_;    };
-    float lastYaw() const           { return lastYaw_;            };
+    float lastYaw() const           { return liveNavigation_.headingStale() ? NAN : lastYaw_; };
     float lastPitch() const         { return lastPitch_;          };
     float lastRoll() const          { return lastRoll_;           };
     bool hasTemperatureData() const { return hasTemperatureData_; };
@@ -435,6 +439,12 @@ public slots:
     void addDopplerBeam(IDBinDVL::BeamSolution *beams, uint16_t cnt);
     void addDVLSolution(IDBinDVL::DVLSolution dvlSolution);
     void addAtt(float yaw, float pitch, float roll);
+    void addAutopilotAtt(float yaw, float pitch, float roll);
+    void addAutopilotPosition(double lat, double lon, uint32_t unixTime, uint32_t nanosec);
+    void setAutopilotNavigationState(bool position, bool speed, bool heading);
+    QString liveNavigationStatus() const;
+    bool liveNavigationStale() const { return liveNavigation_.positionStale() || liveNavigation_.headingStale(); }
+    bool liveNavigationArrowValid() const { return !liveNavigation_.arrowStale(); }
     void addPosition(double lat, double lon, uint32_t unix_time = 0, int32_t nanosec = 0);
     void addArtificalYaw();
     void addPositionRTK(Position position);
@@ -502,6 +512,7 @@ signals:
     void channelsUpdated();
     void redrawEpochs(const QSet<int>& indxs);
     void lastPositionChanged();
+    void liveNavigationChanged();
     void activeContactChanged();
     void lastDepthChanged();
     void speedChanged();
@@ -608,6 +619,10 @@ private:
     QList<ChannelId> channelsIds_;
     QList<uint8_t> subChannelIds_;
     int64_t activeContactIndx_  = -1;
+    LiveNavigationSources liveNavigation_;
+    void addPositionImpl(bool autopilot, double lat, double lon, uint32_t unixTime, int32_t nanosec);
+    void addAttImpl(bool autopilot, float yaw, float pitch, float roll);
+
     float boatLatitute_         = 0.0f;
     float boatLongitude_        = 0.0f;
     float distToActiveContact_  = 0.0f;
