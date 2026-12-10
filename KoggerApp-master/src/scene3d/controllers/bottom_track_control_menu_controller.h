@@ -1,0 +1,35 @@
+#pragma once
+
+#include "qml_component_controller.h"
+#include "bottom_track.h"
+
+
+class GraphicsScene3dView;
+class BottomTrackControlMenuController : public QmlComponentController
+{
+    Q_OBJECT
+    Q_PROPERTY(BottomTrack* bottomTrack READ bottomTrack CONSTANT)
+
+public:
+    BottomTrackControlMenuController(QObject* parent = nullptr);
+    ~BottomTrackControlMenuController() override;
+
+    Q_INVOKABLE void onVisibilityCheckBoxCheckedChanged(bool checked);
+
+    void setGraphicsSceneView(GraphicsScene3dView* sceneView);
+
+protected:
+    void findComponent() override;
+
+private:
+    BottomTrack* bottomTrack() const;
+    void tryInitPendingLambda();
+
+Q_SIGNALS:
+    void channelListUpdated();
+
+private:
+    GraphicsScene3dView* graphicsSceneViewPtr_ = nullptr;
+    std::function<void()> pendingLambda_;
+    bool visibility_;
+};

@@ -1,0 +1,7 @@
+.toolchain/
+build/
+*.log
+.DS_Store
+/dist/
+__pycache__/
+*.dSYM/

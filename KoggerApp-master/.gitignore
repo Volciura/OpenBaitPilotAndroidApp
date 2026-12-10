@@ -1,0 +1,32 @@
+# build folder
+/build/
+build
+build-*/
+# deploy folder
+out_x64
+out_android
+# compiled translations
+translations/*.qm
+# Qt Creator
+*.pro.user
+*.user
+*.bkp
+flasher
+# other
+.github
+.git
+.qtcreator
+.vscode
+dev-notes/
+CLAUDE.md
+AGENTS.md
+.codex/
+.cursorrules
+.cursor/
+.codex/
+.aider*
+.continue/
+.codeium/
+.claude/
+docs/KoggerApp-Docs/
+*.py

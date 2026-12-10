@@ -1,0 +1,87 @@
+#pragma once
+#include <QObject>
+#include "obp_mavlink.h"
+#include <QVariantMap>
+#include <QUdpSocket>
+#include <QTimer>
+#include <QElapsedTimer>
+
+class AutopilotBridge : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantList waypoints READ waypoints NOTIFY waypointsChanged)
+    Q_PROPERTY(QVariantMap profile READ profile NOTIFY profileChanged)
+    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(bool running READ running NOTIFY statusChanged)
+    Q_PROPERTY(qulonglong receivedBytes READ receivedBytes NOTIFY statusChanged)
+    Q_PROPERTY(bool homeAnchorEnabled READ homeAnchorEnabled NOTIFY homeAnchorChanged)
+    Q_PROPERTY(bool homeAnchorAvailable READ homeAnchorAvailable NOTIFY homeAnchorChanged)
+    Q_PROPERTY(bool homeAnchorWritable READ homeAnchorWritable NOTIFY homeAnchorChanged)
+    Q_PROPERTY(bool homeAnchorBusy READ homeAnchorBusy NOTIFY homeAnchorChanged)
+    Q_PROPERTY(QString homeAnchorStatus READ homeAnchorStatus NOTIFY homeAnchorChanged)
+public:
+    explicit AutopilotBridge(QObject *parent = nullptr);
+    QVariantList waypoints() const { return waypoints_; }
+    QVariantMap profile() const { return profile_; }
+    QString status() const { return status_; }
+    bool running() const { return timer_.isActive(); }
+    qulonglong receivedBytes() const { return receivedBytes_; }
+    bool homeAnchorEnabled() const { return anchorEnabled_; }
+    bool homeAnchorAvailable() const { return handshaken_ && anchorSupported_ && anchorKnown_; }
+    bool homeAnchorWritable() const { return homeAnchorAvailable() && anchorSaveMode_ && !homeAnchorBusy(); }
+    bool homeAnchorBusy() const { return anchorPhase_ != AnchorIdle; }
+    QString homeAnchorStatus() const { return anchorStatus_; }
+    Q_INVOKABLE bool setHomeAnchorEnabled(bool enabled);
+    Q_INVOKABLE bool saveProfile(const QVariantMap &values);
+    Q_INVOKABLE void start();
+    Q_INVOKABLE void stop();
+signals:
+    void navigationFrame(QByteArray frame);
+    void waypointsChanged();
+    void profileChanged();
+    void statusChanged();
+    void homeAnchorChanged();
+private:
+    void consumeMavlink(const QByteArray &bytes);
+    void sendPending();
+    ObpMavParser mavParser_{};
+    ObpTunnelRx tunnelRx_{};
+    uint8_t mavSequence_=0;
+    uint32_t transferId_=0;
+    void subscribe();
+    void protocolTick();
+    void newSession();
+    void request(quint8 type, const QByteArray &payload = {});
+    void consume(const QByteArray &bytes);
+    void handleFrame(const QByteArray &frame);
+    void clearWaypoints();
+    void beginPoints();
+    void beginCycle();
+    void readAnchor();
+    void resetAnchor();
+    void finishAnchor(const QString &message);
+    void handleAnchorFrame(quint16 result, const QByteArray &data);
+    enum AnchorPhase { AnchorIdle, AnchorQueued, AnchorCheckMode, AnchorSet, AnchorReadBack, AnchorWaitStorage };
+    AnchorPhase anchorPhase_ = AnchorIdle;
+    bool anchorSupported_ = false, anchorKnown_ = false, anchorEnabled_ = false;
+    bool anchorSaveMode_ = false, anchorRequested_ = false;
+    quint32 anchorGeneration_ = 0, mcuTime_ = 0;
+    qint64 mcuSyncAt_ = 0, anchorStartedAt_ = 0;
+    QString anchorStatus_ = QStringLiteral("Подключитесь, чтобы прочитать настройку кораблика.");
+    QTimer protocolTimer_;
+    QElapsedTimer protocolClock_;
+    QByteArray incoming_, pending_;
+    quint32 session_ = 0, sequence_ = 0;
+    quint8 pendingType_ = 0;
+    int pointIndex_ = 0, cycleLake_ = -1, shownLake_ = -1, retries_ = 0;
+    qint64 sentAt_ = 0, nextCycleAt_ = 0, lastByteAt_ = 0;
+    bool handshaken_ = false, dropping_ = false;
+    QVariantList waypoints_, stagedPoints_;
+
+    void setStatus(const QString &value);
+    QVariantMap profile_;
+    QString status_ = QStringLiteral("Отключено. Профиль подключения хранится на телефоне.");
+    QUdpSocket socket_;
+    QTimer timer_;
+    QElapsedTimer lastRx_;
+    qulonglong receivedBytes_ = 0;
+};

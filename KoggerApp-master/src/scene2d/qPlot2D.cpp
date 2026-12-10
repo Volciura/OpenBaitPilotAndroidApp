@@ -1,0 +1,689 @@
+#include "qPlot2D.h"
+
+#include <time.h>
+#include <QMutex>
+#include <QPixmap>
+#include <QPainter>
+#include <QSGSimpleTextureNode>
+#include <QQuickWindow>
+#include <cmath>
+#include <limits>
+#include "core.h"
+#include "epoch_event.h"
+#include "themes.h"
+
+extern Core core;
+
+
+qPlot2D::qPlot2D(QQuickItem* parent)
+    : QQuickPaintedItem(parent)
+    , m_updateTimer(new QTimer(this))
+{
+    qRegisterMetaType<ChannelId>("ChannelId");
+    qRegisterMetaType<DatasetChannel>("DatasetChannel");
+
+//    setRenderTarget(QQuickPaintedItem::FramebufferObject);
+    connect(m_updateTimer, &QTimer::timeout, this, &qPlot2D::timerUpdater);
+    m_updateTimer->start(30);
+    connect(this, &QQuickItem::widthChanged, this, &qPlot2D::updater);
+    connect(this, &QQuickItem::heightChanged, this, &qPlot2D::updater);
+    connect(this, &QQuickItem::visibleChanged, this, &qPlot2D::updater);
+    connect(this, &QQuickItem::parentChanged, this, [this](QQuickItem*) { updater(); });
+    connect(&core, &Core::languageChanged, this, &qPlot2D::updater);
+    connect(&theme, &Themes::changed, this, &qPlot2D::updater);
+    setFlag(ItemHasContents);
+    setAcceptedMouseButtons(Qt::AllButtons);
+//    setFillColor(QColor(255, 255, 255));
+
+    _isHorizontal = false;
+}
+
+void qPlot2D::paint(QPainter *painter)
+{
+    if (!Plot2D::plotEnabled()) {
+        return;
+    }
+
+    clock_t start = clock();
+
+    if (m_plot != nullptr && painter != nullptr) {
+        const int lw = static_cast<int>(width());
+        const int lh = static_cast<int>(height());
+        if (lw <= 0 || lh <= 0) {
+            return;
+        }
+
+        const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+        deviceScale_ = (qAbs(dpr - qRound(dpr)) > 0.01) ? dpr : 1.0;
+        const int w = qRound(lw * deviceScale_);
+        const int h = qRound(lh * deviceScale_);
+
+        painter->save();
+        if (deviceScale_ != 1.0)
+            painter->scale(1.0 / deviceScale_, 1.0 / deviceScale_);
+        g_plotRenderExtraScale = deviceScale_;
+
+        if (zoomPreviewMode_ && datasetPtr_ && datasetPtr_->size() > 0 && zoomPreviewEpochIndx_ >= 0) {
+            const float halfWidth = static_cast<float>(qRound(w * 0.5f));
+            const float timelinePos = static_cast<float>(zoomPreviewEpochIndx_ + halfWidth) / static_cast<float>(datasetPtr_->size());
+            cursor_.position = qBound(0.0f, timelinePos, 1.0f);
+            cursor_.selectEpochIndx = zoomPreviewEpochIndx_;
+        }
+
+        Plot2D::getImage(w, h, painter, _isHorizontal);
+
+        if (zoomPreviewMode_) {
+            int centerX = qBound(0, canvas().width() / 2, canvas().width() - 1);
+            if (zoomPreviewEpochIndx_ >= 0) {
+                const int idxSize = static_cast<int>(cursor_.indexes.size());
+                for (int i = 0; i < idxSize; ++i) {
+                    if (cursor_.indexes[i] == zoomPreviewEpochIndx_) {
+                        centerX = i;
+                        break;
+                    }
+                }
+            }
+
+            int centerY = qBound(0, canvas().height() / 2, canvas().height() - 1);
+            const float distRange = cursor_.distance.to - cursor_.distance.from;
+            const bool twoChannelView = cursor_.channel2 != channelNone();
+            if (std::isfinite(distRange) && std::abs(distRange) > 1e-6f) {
+                if (twoChannelView) {
+                    // Keep the same Y mapping as Plot2DAim for 2-channel mode.
+                    if (!std::isfinite(zoomPreviewDepth_)) {
+                        centerY = 0;
+                    }
+                    else {
+                        const float aimY = static_cast<float>(canvas().height()) * 0.5f
+                            - static_cast<float>(canvas().height()) * (zoomPreviewDepth_ / distRange);
+                        centerY = qBound(0, qRound(aimY), canvas().height() - 1);
+                    }
+                }
+                else {
+                    const float previewDepth = std::isfinite(zoomPreviewDepth_) ? zoomPreviewDepth_ : cursor_.distance.from;
+                    const float norm = (previewDepth - cursor_.distance.from) / distRange;
+                    centerY = qBound(0, qRound(norm * static_cast<float>(canvas().height() - 1)), canvas().height() - 1);
+                }
+            }
+
+            const int srcSize = qRound(zoomPreviewSourceSize_ * deviceScale_);
+            const int refDepthPx = qRound(zoomPreviewReferenceDepthPixels_ * deviceScale_);
+            const int sourceWidth = qBound(4, srcSize, qMax(4, canvas().width()));
+            int sourceHeight = qBound(4, srcSize, qMax(4, canvas().height()));
+            if (refDepthPx > 0 && canvas().height() > 0) {
+                const float scaledSource = static_cast<float>(sourceHeight)
+                    * static_cast<float>(canvas().height())
+                    / static_cast<float>(refDepthPx);
+                sourceHeight = qBound(4, qRound(scaledSource), qMax(4, canvas().height()));
+            }
+            const QRect previewRect(0, 0, w, h);
+
+            painter->fillRect(previewRect, QColor(30, 30, 30, 220));
+            QImage previewImage(w, h, QImage::Format_ARGB32_Premultiplied);
+            previewImage.fill(Qt::transparent);
+            QPainter previewPainter(&previewImage);
+            QPointF previewFocus(0.5, 0.5);
+            const bool rendered = Plot2D::drawEchogramZoomPreview(&previewPainter,
+                                                                  QRect(0, 0, w, h),
+                                                                  QPoint(centerX, centerY),
+                                                                  sourceWidth,
+                                                                  sourceHeight,
+                                                                  &previewFocus);
+            previewPainter.end();
+
+            if (rendered) {
+                if (zoomPreviewFlipY_) {
+                    previewImage = previewImage.mirrored(false, true);
+                    previewFocus.setY(1.0 - previewFocus.y());
+                }
+                painter->drawImage(previewRect, previewImage);
+
+                const qreal focusX = qBound<qreal>(0.0, previewFocus.x(), 1.0);
+                const qreal focusY = qBound<qreal>(0.0, previewFocus.y(), 1.0);
+                const int zoomCenterX = previewRect.left()
+                    + qRound(focusX * static_cast<qreal>(qMax(0, previewRect.width() - 1)));
+                const int zoomCenterY = previewRect.top()
+                    + qRound(focusY * static_cast<qreal>(qMax(0, previewRect.height() - 1)));
+                const int crossHalf = qMax(6, qMin(previewRect.width(), previewRect.height()) / 10);
+                const int leftArm = qMin(crossHalf, qMax(0, zoomCenterX - previewRect.left()));
+                const int rightArm = qMin(crossHalf, qMax(0, previewRect.right() - zoomCenterX));
+                const int topArm = qMin(crossHalf, qMax(0, zoomCenterY - previewRect.top()));
+                const int bottomArm = qMin(crossHalf, qMax(0, previewRect.bottom() - zoomCenterY));
+                painter->setPen(QPen(QColor(255, 255, 255, 220), 2));
+                painter->drawLine(zoomCenterX - leftArm, zoomCenterY, zoomCenterX + rightArm, zoomCenterY);
+                painter->drawLine(zoomCenterX, zoomCenterY - topArm, zoomCenterX, zoomCenterY + bottomArm);
+            }
+            else {
+                Plot2D::draw(painter);
+            }
+        }
+        else {
+            Plot2D::draw(painter);
+            if (Plot2D::getIsContactChanged()) {
+                emit contactChanged();
+            }
+        }
+
+        g_plotRenderExtraScale = 1.0;
+        painter->restore();
+    }
+
+    clock_t end = clock();
+    int cpu_time_used = ((end-start));
+    Q_UNUSED(cpu_time_used);
+
+//    qInfo("r time %d", cpu_time_used);
+}
+
+//QSGNode *qPlot2D::updatePaintNode(QSGNode *oldNode, QQuickItem::UpdatePaintNodeData *)
+//{
+//    QSGSimpleTextureNode *node = static_cast<QSGSimpleTextureNode *>(oldNode);
+//    if (!node) {
+//        node = new QSGSimpleTextureNode();
+
+//    }
+
+//    QSGTexture *texture = window()->createTextureFromImage(getImage((int)width(), (int)height()));
+////    node->markDirty(QSGNode::DirtyForceUpdate);
+//    node->setTexture(texture);
+//    node->setRect(boundingRect());
+//    return node;
+//}
+
+//QSGNode *qPlot2D::updatePaintNode( QSGNode *oldNode, QQuickItem::UpdatePaintNodeData *updatePaintNodeData) {
+
+//    auto node = dynamic_cast<QSGSimpleTextureNode *>(oldNode);
+
+//    if (!node) {
+//        node = new QSGSimpleTextureNode();
+//    }
+
+
+//    QQuickWindow* w = window();
+
+//    QSGTexture *texture = window()->createTextureFromImag;
+
+//    node->setOwnsTexture(true);
+//    node->setRect(boundingRect());
+//    node->markDirty(QSGNode::DirtyForceUpdate);
+//    node->setTexture(texture);
+//    return node;
+//}
+
+void qPlot2D::setPlot(Dataset *dataset) {
+    if (dataset == nullptr || m_plot == dataset) { return; }
+    if (m_plot != nullptr) {
+        QObject::disconnect(m_plot, &Dataset::dataUpdate, this, &qPlot2D::dataUpdate);
+    }
+    m_plot = dataset;
+    setDataset(dataset);
+    connect(dataset, &Dataset::dataUpdate, this, &qPlot2D::dataUpdate, Qt::UniqueConnection);
+//    connect(m_plot, &Dataset::updatedImage, this, [&] { updater(); });
+}
+
+void qPlot2D::setDataProcessor(DataProcessor *dataProcessorPtr)
+{
+    if (!dataProcessorPtr) {
+        return;
+    }
+
+    Plot2D::setDataProcessorPtr(dataProcessorPtr);
+}
+
+void qPlot2D::plotUpdate()
+{
+    if (!Plot2D::plotEnabled()) {
+        return;
+    }
+
+    static QMutex mutex;
+    if(!mutex.tryLock()) {
+//        qInfo("HHHHHHHHHHHHHHHHHHHHHHHHHH==================HHHHHHHHHHHHHHHHHHHHHHHHHH");
+        return;
+    }
+    emit timelinePositionChanged();
+
+    update();
+
+    mutex.unlock();
+}
+
+float qPlot2D::getLoupeDepthForEpoch(int epochIndx) const
+{
+    if (!datasetPtr_ || epochIndx < 0 || epochIndx >= datasetPtr_->size()) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+
+    auto* epoch = datasetPtr_->fromIndex(epochIndx);
+    if (!epoch) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+
+    float depth = std::numeric_limits<float>::quiet_NaN();
+    if (cursor_.channel1.isValid()) {
+        depth = static_cast<float>(epoch->distProccesing(cursor_.channel1));
+    }
+
+    if (std::isfinite(depth)) {
+        return std::abs(depth);
+    }
+
+    // Match Plot2DAim behavior: for 2-channel view without depth, aim the top of preview.
+    return cursor_.channel2 == channelNone() ? 0.0f : std::numeric_limits<float>::quiet_NaN();
+}
+
+int qPlot2D::getPreferredLoupeEpochIndex(int preferredEpochIndx) const
+{
+    if (!datasetPtr_ || datasetPtr_->size() <= 0) {
+        return -1;
+    }
+
+    auto hasChartAtIndex = [this](int epochIndx) {
+        if (!datasetPtr_ || epochIndx < 0 || epochIndx >= datasetPtr_->size()) {
+            return false;
+        }
+
+        auto* epoch = datasetPtr_->fromIndex(epochIndx);
+        if (!epoch) {
+            return false;
+        }
+
+        if (cursor_.channel1.isValid() && epoch->chartAvail(cursor_.channel1, cursor_.subChannel1)) {
+            return true;
+        }
+
+        if (cursor_.channel2.isValid() && epoch->chartAvail(cursor_.channel2, cursor_.subChannel2)) {
+            return true;
+        }
+
+        return epoch->chartAvail();
+    };
+
+    if (hasChartAtIndex(preferredEpochIndx)) {
+        return preferredEpochIndx;
+    }
+
+    if (hasChartAtIndex(cursor_.lastEpochIndx)) {
+        return cursor_.lastEpochIndx;
+    }
+
+    const int datasetSize = datasetPtr_->size();
+    for (int i = 0; i < datasetSize; ++i) {
+        if (hasChartAtIndex(i)) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+bool qPlot2D::eventFilter(QObject *watched, QEvent *event)
+{
+    Q_UNUSED(watched);
+
+    auto* epochEvent = dynamic_cast<EpochEvent*>(event);
+    if (epochEvent && epochEvent->eventTypeId() == static_cast<int>(EpochSelected3d)) {
+        //qDebug() << QString("[Plot 2d]: catched event from 3d view (epoch index is %1)").arg(epochEvent->epochIndex());
+        setAimEpochEventState(true);
+        setTimelinePositionByEpoch(epochEvent->epochIndex());
+    }
+    return false;
+}
+
+void qPlot2D::sendSyncEvent(int epoch_index, QEvent::Type eventType)
+{
+    //qDebug() << "qPlot2D::sendSyncEvent: epoch_index: " << epoch_index;
+    if (!datasetPtr_) {
+        return;
+    }
+    if (epoch_index < 0 && eventType != ContactActiveChanged) {
+        return;
+    }
+
+    if (eventType == EpochSelected2d) {
+        cursor_.selectEpochIndx = -1;
+    }
+
+    auto epochEvent = new EpochEvent(eventType, datasetPtr_->fromIndex(epoch_index), epoch_index, DatasetChannel(cursor_.channel1, cursor_.subChannel1));
+    QCoreApplication::postEvent(this, epochEvent);
+
+    if (eventType == EpochSelected2d && epoch_index >= 0) {
+        int channel = 1;
+        const float depth = getSyncDepthByMousePos(cursor_.mouseX, cursor_.mouseY, true, &channel);
+        core.broadcastEpochCursor(this, epoch_index, depth, channel);
+    }
+}
+
+void qPlot2D::syncClearAim()
+{
+    core.broadcastCursorClear(this);
+}
+
+void qPlot2D::horScrollEvent(int delta) {
+    cursor_.selectEpochIndx = -1;
+
+    if(_isHorizontal) {
+        scrollPosition(-delta);
+    } else {
+        scrollPosition(delta);
+    }
+
+    // Don't allow scrolling into empty space — clamp to valid data range
+    const float minPos = viewportRatio();
+    if (cursor_.position < minPos) {
+        Plot2D::setTimelinePosition(minPos);
+    }
+}
+
+void qPlot2D::verZoomEvent(int delta) {
+//    if(m_plot != nullptr) {
+//        m_plot->verZoom(delta);
+//    }
+
+    zoomDistance(delta);
+}
+
+void qPlot2D::verScrollEvent(int delta) {
+    scrollDistance(delta);
+}
+
+void qPlot2D::plotMouseTool(int mode) {
+    setMouseTool((MouseTool)mode);
+}
+
+bool qPlot2D::setContact(int indx, const QString& text)
+{
+    return Plot2D::setContact(indx, text);
+}
+
+bool qPlot2D::setActiveContact(int indx)
+{
+    return Plot2D::setActiveContact(indx);
+}
+
+bool qPlot2D::deleteContact(int indx)
+{
+    return Plot2D::deleteContact(indx);
+}
+
+void qPlot2D::updateContact()
+{
+    Plot2D::updateContact();
+}
+
+void qPlot2D::setPlotEnabled(bool state)
+{
+    if (Plot2D::getPlotEnabled() == state) {
+        return;
+    }
+    Plot2D::setPlotEnabled(state);
+    Q_EMIT plotEnabledChanged();
+    if (state) {
+        m_updateTimer->start(30);
+        update();
+    } else {
+        m_updateTimer->stop();
+    }
+}
+
+void qPlot2D::mosaicLOffsetChanged(float val)
+{
+    Plot2D::setMosaicLOffset(val);
+}
+
+void qPlot2D::mosaicROffsetChanged(float val)
+{
+    Plot2D::setMosaicROffset(val);
+}
+
+float qPlot2D::getLowEchogramLevel() const
+{
+    return Plot2D::getEchogramLowLevel();
+}
+
+float qPlot2D::getHighEchogramLevel() const
+{
+    return Plot2D::getEchogramHighLevel();
+}
+
+int qPlot2D::getThemeId() const
+{
+    return Plot2D::getThemeId();
+}
+
+QVariantList qPlot2D::echogramThemeStops(int id) const
+{
+    QVector<QColor> coloros;
+    QVector<int> levels;
+    Plot2DEchogram::colormapFor(id, coloros, levels);
+
+    QVariantList out;
+    const int n = qMin(coloros.size(), levels.size());
+    for (int i = 0; i < n; ++i) {
+        QVariantMap stop;
+        stop.insert("pos", levels[i] / 255.0);
+        stop.insert("color", coloros[i]);
+        out.append(stop);
+    }
+    return out;
+}
+
+int qPlot2D::getBottomTrackThemeId() const
+{
+    return Plot2D::getBottomTrackTheme();
+}
+
+int qPlot2D::getRangefinderThemeId() const
+{
+    return Plot2D::getRangefinderTheme();
+}
+
+void qPlot2D::doDistProcessing(int preset, int window_size, float vertical_gap, float range_min, float range_max, float gain_slope, float threshold, bool manual) {
+    if (datasetPtr_ != nullptr) {
+        if (auto btpPtr = datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->preset = static_cast<BottomTrackPreset>(preset);
+            btpPtr->gainSlope = gain_slope;
+            btpPtr->threshold = threshold;
+            btpPtr->windowSize = window_size;
+            btpPtr->verticalGap = vertical_gap;
+            btpPtr->minDistance = range_min;
+            btpPtr->maxDistance = range_max;
+            btpPtr->indexFrom = 0;
+            btpPtr->indexTo = datasetPtr_->size();
+
+            QMetaObject::invokeMethod(dataProcessorPtr_, "bottomTrackProcessing", Qt::QueuedConnection,
+                                      Q_ARG(DatasetChannel, DatasetChannel(cursor_.channel1, cursor_.subChannel1)),
+                                      Q_ARG(DatasetChannel, DatasetChannel(cursor_.channel2, cursor_.subChannel2)),
+                                      Q_ARG(BottomTrackParam, *btpPtr),
+                                      Q_ARG(bool, manual),
+                                      Q_ARG(bool, true)/*redraw all*/);
+        }
+    }
+    plotUpdate();
+}
+
+void qPlot2D::updateBottomTrackProcessing()
+{
+    if (!datasetPtr_ || !dataProcessorPtr_)
+        return;
+
+    if (auto* btpPtr = datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+        doDistProcessing(static_cast<int>(btpPtr->preset),
+                         btpPtr->windowSize,
+                         btpPtr->verticalGap,
+                         btpPtr->minDistance,
+                         btpPtr->maxDistance,
+                         btpPtr->gainSlope,
+                         btpPtr->threshold,
+                         true);
+    }
+}
+
+void qPlot2D::refreshDistParams(int preset, int windowSize, float verticalGap, float rangeMin, float rangeMax, float gainSlope, float threshold)
+{
+    auto btPRefreshFunc = [this, preset, windowSize, verticalGap, rangeMin, rangeMax, gainSlope, threshold]() {
+        if (datasetPtr_) {
+            if (auto btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+                btpPtr->preset = static_cast<BottomTrackPreset>(preset);
+                btpPtr->gainSlope = gainSlope;
+                btpPtr->threshold = threshold;
+                btpPtr->windowSize = windowSize;
+                btpPtr->verticalGap = verticalGap;
+                btpPtr->minDistance = rangeMin;
+                btpPtr->maxDistance = rangeMax;
+                btpPtr->indexFrom = 0;
+                btpPtr->indexTo = datasetPtr_->size();
+            }
+        }
+    };
+
+    if (!datasetPtr_) {
+        pendingBtpLambda_ = btPRefreshFunc;
+    } else {
+        btPRefreshFunc();
+    }
+}
+
+void qPlot2D::setPreset(int value)
+{
+    if (datasetPtr_) {
+        if (auto* btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->preset = static_cast<BottomTrackPreset>(value);
+        }
+    }
+}
+
+void qPlot2D::setWindowSize(int value)
+{
+    if (datasetPtr_) {
+        if (auto* btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->windowSize = value;
+        }
+    }
+}
+
+void qPlot2D::setVerticalGap(float value)
+{
+    if (datasetPtr_) {
+        if (auto* btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->verticalGap = value;
+        }
+    }
+}
+
+void qPlot2D::setRangeMin(float value)
+{
+    if (datasetPtr_) {
+        if (auto* btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->minDistance = value;
+        }
+    }
+}
+
+void qPlot2D::setRangeMax(float value)
+{
+    if (datasetPtr_) {
+        if (auto* btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->maxDistance = value;
+        }
+    }
+}
+
+void qPlot2D::setGainSlope(float value)
+{
+    if (datasetPtr_) {
+        if (auto* btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->gainSlope = value;
+        }
+    }
+}
+
+void qPlot2D::setThreshold(float value)
+{
+    if (datasetPtr_) {
+        if (auto* btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->threshold = value;
+        }
+    }
+}
+
+void qPlot2D::setOffsetX(float value)
+{
+    if (datasetPtr_) {
+        if (auto* btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->offset.x = value;
+        }
+    }
+}
+
+void qPlot2D::setOffsetY(float value)
+{
+    if (datasetPtr_) {
+        if (auto* btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->offset.y = value;
+        }
+    }
+}
+
+void qPlot2D::setOffsetZ(float value)
+{
+    if (datasetPtr_) {
+        if (auto* btpPtr =datasetPtr_->getBottomTrackParamPtr(); btpPtr) {
+            btpPtr->offset.z = value;
+        }
+    }
+}
+
+void qPlot2D::plotMousePosition(int x, int y, bool isSync)
+{
+    setAimEpochEventState(false);
+    const int sx = x >= 0 ? qRound(x * deviceScale_) : x;
+    const int sy = y >= 0 ? qRound(y * deviceScale_) : y;
+    if(_isHorizontal) {
+        setMousePosition(sx, sy, isSync);
+    } else {
+        if(sx >=0 && sy >= 0) {
+            setMousePosition(qRound(height() * deviceScale_) - sy, sx, isSync);
+        } else {
+            setMousePosition(-1, -1, isSync);
+        }
+
+    }
+}
+
+void qPlot2D::simplePlotMousePosition(int x, int y) {
+    Plot2D::setAimEpochEventState(false);
+
+    const int sx = x >= 0 ? qRound(x * deviceScale_) : x;
+    const int sy = y >= 0 ? qRound(y * deviceScale_) : y;
+    if(_isHorizontal) {
+        Plot2D::simpleSetMousePosition(sx, sy);
+    }
+    else {
+        if(sx >=0 && sy >= 0) {
+            Plot2D::simpleSetMousePosition(qRound(height() * deviceScale_) - sy, sx);
+        }
+        else {
+            Plot2D::simpleSetMousePosition(-1, -1);
+        }
+    }
+}
+
+void qPlot2D::onCursorMoved(int x, int y)
+{
+    Plot2D::onCursorMoved(x >= 0 ? qRound(x * deviceScale_) : x,
+                          y >= 0 ? qRound(y * deviceScale_) : y);
+}
+
+void qPlot2D::timerUpdater() {
+    if (!Plot2D::plotEnabled())
+        return;
+    if (m_needUpdate) {
+        m_needUpdate = false;
+        update();
+    }
+}
+
+void qPlot2D::updater() {
+    m_needUpdate = true;
+}

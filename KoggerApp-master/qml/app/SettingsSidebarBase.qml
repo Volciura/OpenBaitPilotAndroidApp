@@ -1,0 +1,741 @@
+import QtQuick 2.15
+import QtQuick.Window 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
+import kqml_types 1.0
+
+Item {
+    id: panelRoot
+    z: 400
+
+    property bool open: false
+    readonly property bool pointerInside: panelHoverGuard.hovered
+    property bool dimEnabled: true
+    property string title: qsTr("Settings")
+    property string side: "left"
+    property string gearMode: "app"
+    property color headerColor: AppPalette.headerBg
+    property color panelColor: AppPalette.bg
+    property bool panelShadowEnabled: true
+    property real panelShadowOpacity: 0.72
+    property int panelShadowSize: 30
+    property real panelSizePx: 300
+    property int scrollBarReservePx: Tokens.spaceXl
+    readonly property int _scrollThumbW: Math.round(12 * AppPalette.scale)
+    property int scrollAutoHideMs: 1500
+    readonly property int _hoverPopPad: Math.round(8 * AppPalette.scale)
+    readonly property string resolvedSide: side === "right" ? "right" : "left"
+    property real progress: open ? 1.0 : 0.0
+    readonly property real panelWidth: panelSizePx
+
+    signal closeRequested()
+    signal interacted()          // any press inside the panel (for last-active routing)
+
+    property bool showBack: false
+    signal backRequested()
+
+    property Component subPage: null
+    property bool subPageOpen: false
+
+    readonly property bool subPageCovers: subPageOpen && subPageHost.x > -0.5
+    property Item _mainFocusMemo: null
+
+    function _isWithin(item, ancestor) {
+        var walker = item
+        while (walker) {
+            if (walker === ancestor)
+                return true
+            walker = walker.parent
+        }
+        return false
+    }
+
+    function _focusSubPage() {
+        if (!subPageOpen || !subLoader.item)
+            return
+        subFlick.contentY = 0
+        subLoader.item.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    function _restoreMainFocus() {
+        var memo = panelRoot._mainFocusMemo
+        panelRoot._mainFocusMemo = null
+        if (subPageOpen || !open)
+            return
+        if (memo && memo.visible && memo.enabled)
+            memo.forceActiveFocus(Qt.TabFocusReason)
+        else
+            contentColumn.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    onSubPageOpenChanged: {
+        if (subPageOpen) {
+            var focused = panelRoot.Window.activeFocusItem
+            panelRoot._mainFocusMemo = (focused && panelRoot._isWithin(focused, contentFlick))
+                                       ? focused : null
+            Qt.callLater(panelRoot._focusSubPage)
+        } else {
+            Qt.callLater(panelRoot._restoreMainFocus)
+        }
+    }
+
+    readonly property Item focusFollowTarget: panelRoot.Window.activeFocusItem
+    onFocusFollowTargetChanged: focusFollowTimer.restart()
+
+    Timer {
+        id: focusFollowTimer
+        interval: 16
+        repeat: false
+        onTriggered: panelRoot._ensureFocusVisible()
+    }
+
+    NumberAnimation {
+        id: focusScrollAnim
+        property: "contentY"
+        duration: 180
+        easing.type: Easing.OutCubic
+    }
+
+    function _groupScrollBusy() {
+        if (!store || !store._settingsGroupInstances)
+            return false
+        var arr = store._settingsGroupInstances
+        for (var i = 0; i < arr.length; ++i) {
+            if (arr[i] && arr[i]._pinningToTop)
+                return true
+        }
+        return false
+    }
+
+    function _ensureFocusVisible() {
+        var item = panelRoot.focusFollowTarget
+        if (!item || !open)
+            return
+
+        var flick = subPageOpen ? subFlick : contentFlick
+        if (!panelRoot._isWithin(item, flick)
+                || panelRoot._groupScrollBusy()
+                || scrollToTopAnim.running)
+            return
+
+        var maxY = Math.max(0, flick.contentHeight - flick.height)
+        if (maxY <= 0)
+            return
+
+        var pad = panel._fadeHeight
+        var top = item.mapToItem(flick.contentItem, 0, 0).y
+        var bottom = top + item.height
+        var cy = flick.contentY
+        var viewTop = cy + pad
+        var viewBottom = cy + flick.height - pad
+
+        if (top >= viewTop - 0.5 && bottom <= viewBottom + 0.5)
+            return
+
+        var target = (item.height + pad * 2 >= flick.height || top < viewTop)
+                     ? top - pad
+                     : bottom + pad - flick.height
+
+        target = Math.max(0, Math.min(maxY, target))
+        if (Math.abs(target - cy) < 0.5)
+            return
+
+        kbdScrollAnim.stop()
+        focusScrollAnim.stop()
+        focusScrollAnim.target = flick
+        focusScrollAnim.from = cy
+        focusScrollAnim.to = target
+        focusScrollAnim.start()
+    }
+
+    property bool focusTrapped: dimEnabled
+
+    function _wrapFocusInto(from, forward) {
+        var walker = from
+        for (var i = 0; i < 512; ++i) {
+            walker = walker.nextItemInFocusChain(forward)
+            if (!walker || walker === from)
+                return null
+            if (panelRoot._isWithin(walker, panel))
+                return walker
+        }
+        return null
+    }
+
+    Keys.onPressed: function(event) {
+        if (!focusTrapped || !open)
+            return
+        if (event.key !== Qt.Key_Tab && event.key !== Qt.Key_Backtab)
+            return
+
+        var current = panelRoot.Window.activeFocusItem
+        if (!current || !panelRoot._isWithin(current, panel))
+            return
+
+        var forward = event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier)
+        var next = current.nextItemInFocusChain(forward)
+        if (next && panelRoot._isWithin(next, panel))
+            return
+
+        var wrapped = panelRoot._wrapFocusInto(current, forward)
+        if (!wrapped)
+            return
+
+        wrapped.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+        event.accepted = true
+    }
+
+    default property alias contentData: contentColumn.data
+
+    property var store: null
+
+    function _collapseAllGroups() {
+        if (subPageOpen)
+            return
+        if (store && typeof store.collapseAllSettingsGroups === "function")
+            store.collapseAllSettingsGroups()
+        scrollToTopTimer.restart()
+    }
+
+    Timer {
+        id: scrollToTopTimer
+        interval: 80
+        repeat: false
+        onTriggered: {
+            if (contentFlick.contentHeight > contentFlick.height)
+                scrollToTopAnim.restart()
+            else
+                contentFlick.contentY = 0
+        }
+    }
+
+    NumberAnimation {
+        id: scrollToTopAnim
+        target: contentFlick
+        property: "contentY"
+        to: 0
+        duration: 220
+        easing.type: Easing.OutCubic
+    }
+
+    // ── Keyboard scrolling (kind: "up"/"down"/"top"/"bottom"; driven by host) ──
+    function kbdScroll(kind) {
+        var f = subPageOpen ? subFlick : contentFlick
+        if (!f)
+            return
+        if ((kind === "up" || kind === "down") && f.contentHeight <= f.height)
+            return
+        var maxY = Math.max(0, f.contentHeight - f.height)
+        var y = kind === "top"    ? 0
+              : kind === "bottom" ? maxY
+              : kind === "down"   ? Math.min(maxY, f.contentY + f.height * 0.9)
+              :                     Math.max(0, f.contentY - f.height * 0.9)
+        focusScrollAnim.stop()
+        kbdScrollAnim.stop()
+        kbdScrollAnim.target = f
+        kbdScrollAnim.from = f.contentY
+        kbdScrollAnim.to = y
+        kbdScrollAnim.start()
+    }
+
+    NumberAnimation {
+        id: kbdScrollAnim
+        property: "contentY"
+        duration: 180
+        easing.type: Easing.OutCubic
+    }
+
+    onOpenChanged: {
+        if (!open)
+            return
+        contentFlick.contentY = 0
+        if (subPageOpen)
+            Qt.callLater(panelRoot._focusSubPage)
+        else
+            contentColumn.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    visible: progress > 0.01
+
+    Behavior on progress {
+        NumberAnimation {
+            duration: AppPalette.sidebarAnimMs
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    Rectangle {
+        id: shade
+
+        anchors.fill: parent
+        color: "#02061788"
+        opacity: panelRoot.dimEnabled ? 0.55 * panelRoot.progress : 0.0
+        z: 0
+    }
+
+    Rectangle {
+        id: panel
+
+        x: panelRoot.resolvedSide === "left"
+           ? -panelRoot.panelWidth + panelRoot.panelWidth * panelRoot.progress
+           : panelRoot.width - panelRoot.panelWidth * panelRoot.progress
+        y: 0
+        width: panelRoot.panelWidth
+        height: panelRoot.height
+        color: panelRoot.panelColor
+        z: 2
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onPressed: function(mouse) { mouse.accepted = true }
+            onClicked: {}
+            onWheel: function(wheel) { wheel.accepted = true }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            z: 1000
+            enabled: panelRoot.progress > 0.01
+            acceptedButtons: Qt.AllButtons
+            hoverEnabled: false
+            onPressed: function(mouse) {
+                if (typeof core !== "undefined" && core) core.requestDismissTransientUi()
+                mouse.accepted = false
+            }
+            onWheel: function(wheel) { wheel.accepted = false }
+        }
+
+        HoverHandler {
+            id: panelHoverGuard
+            enabled: panelRoot.progress > 0.01
+        }
+
+        // Observes any press inside the panel (passive — doesn't steal from
+        // controls) to mark this panel as the last-active scroll surface.
+        TapHandler {
+            acceptedButtons: Qt.AllButtons
+            gesturePolicy: TapHandler.DragThreshold
+            onPressedChanged: if (pressed) panelRoot.interacted()
+        }
+
+        Rectangle {
+            id: topSection
+
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            color: panelRoot.headerColor
+            height: topSectionContent.y + topSectionContent.implicitHeight + Tokens.spaceLg
+            z: 1
+
+            Column {
+                id: topSectionContent
+
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: Tokens.spaceXl
+                anchors.rightMargin: Tokens.spaceLg
+                anchors.topMargin: Tokens.spaceLg
+                spacing: Tokens.spaceLg
+
+                RowLayout {
+                    width: parent.width
+                    height: Tokens.controlHLg
+                    spacing: Tokens.spaceMd
+
+                    KButton {
+                        id: backButton
+                        visible: panelRoot.showBack
+                        text: ""
+                        normalBg: AppPalette.controlRaised
+                        hoverBg:  Qt.lighter(AppPalette.controlRaised, 1.2)
+                        Layout.preferredWidth:  visible ? Tokens.controlHLg : 0
+                        Layout.maximumWidth:    visible ? Tokens.controlHLg : 0
+                        Layout.preferredHeight: Tokens.controlHLg
+                        Layout.minimumHeight:   Tokens.controlHLg
+                        Layout.maximumHeight:   Tokens.controlHLg
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: panelRoot.backRequested()
+
+                        DisclosureIndicator {
+                            anchors.centerIn: parent
+                            width: Math.round(12 * AppPalette.scale)
+                            height: width
+                            rotation: 180
+                            expanded: false
+                            indicatorColor: backButton.hovered ? Qt.lighter(AppPalette.text, 1.08)
+                                                               : AppPalette.text
+                        }
+                    }
+
+                    Text {
+                        id: titleText
+                        text: panelRoot.title
+                        color: AppPalette.text
+                        font.pixelSize: Tokens.fontXl
+                        font.bold: true
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
+                        elide: Text.ElideRight
+
+                        // Double-tap collapses all SettingsGroup descendants.
+                        KTapArea {
+                            onDoubleTapped: panelRoot._collapseAllGroups()
+                        }
+                    }
+
+                    KButton {
+                        id: scrollTopButton
+                        readonly property Item _target: panelRoot.subPageOpen ? subFlick : contentFlick
+                        readonly property bool _canReturn: !!_target && _target.contentY > panel._fadeHeight
+                        property real _slotW: _canReturn ? Tokens.controlHLg : 0
+                        Behavior on _slotW { NumberAnimation { duration: Anim.fadeMs; easing.type: Easing.OutCubic } }
+
+                        text: ""
+                        opacity: _canReturn ? 1.0 : 0.0
+                        visible: opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: Anim.fadeMs; easing.type: Easing.OutCubic } }
+                        normalBg: AppPalette.controlRaised
+                        hoverBg:  Qt.lighter(AppPalette.controlRaised, 1.2)
+                        toolTipText: qsTr("Scroll to top")
+                        Layout.preferredWidth: scrollTopButton._slotW
+                        Layout.maximumWidth:   scrollTopButton._slotW
+                        Layout.preferredHeight: Tokens.controlHLg
+                        Layout.minimumHeight:   Tokens.controlHLg
+                        Layout.maximumHeight:   Tokens.controlHLg
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: panelRoot.kbdScroll("top")
+
+                        DisclosureIndicator {
+                            anchors.centerIn: parent
+                            width: Math.round(12 * AppPalette.scale)
+                            height: width
+                            expanded: true
+                            rotation: 180
+                            indicatorColor: scrollTopButton.hovered ? Qt.lighter(AppPalette.text, 1.08)
+                                                                    : AppPalette.text
+                        }
+                    }
+
+                    KButton {
+                        text: "\u2715"
+                        width: Tokens.controlHLg
+                        height: Tokens.controlHLg
+                        fontPixelSize: Tokens.fontXxl
+                        normalBg: AppPalette.controlRaised
+                        hoverBg:  Qt.lighter(AppPalette.controlRaised, 1.2)
+                        toolTipText: qsTr("Close")
+                        Layout.preferredWidth: width
+                        Layout.preferredHeight: height
+                        Layout.minimumWidth: width
+                        Layout.minimumHeight: height
+                        Layout.maximumWidth: width
+                        Layout.maximumHeight: height
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: panelRoot.closeRequested()
+                    }
+                }
+            }
+        }
+
+        Flickable {
+            id: contentFlick
+
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: topSection.bottom
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Tokens.spaceXl - panelRoot._hoverPopPad
+            // No right margin: the scrollbar lives in scrollBarReservePx on
+            // the right side of the Flickable — pushing the Flickable further
+            // left makes the scrollbar look off-centre (large gap to panel
+            // edge, small gap to content). Content right padding is provided
+            // entirely by the reserve column.
+            anchors.rightMargin: 0
+            anchors.bottomMargin: Tokens.spaceXl
+            anchors.topMargin: Tokens.spaceLg
+
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            contentWidth: Math.max(0, width - panelRoot.scrollBarReservePx)
+            contentHeight: Math.max(height, contentColumn.implicitHeight)
+            interactive: contentHeight > height + 1
+            enabled: !panelRoot.subPageCovers
+            z: 2
+
+            // Attached ScrollBar.vertical: positioning intentionally NOT
+            // delegated to Qt's internal layout — Qt fixes x at flickable
+            // edge regardless of anchors.rightMargin, and doesn't reflow on
+            // AppPalette.scale changes. We attach for behaviour, but a
+            // standalone styled ScrollBar below paints/handles input.
+            ScrollBar.vertical: ScrollBar {
+                id: vScrollAttached
+                policy: ScrollBar.AlwaysOff   // hide Qt's default thumb
+            }
+
+            Column {
+                id: contentColumn
+
+                x: panelRoot._hoverPopPad
+                width: Math.max(0, contentFlick.width - panelRoot.scrollBarReservePx - panelRoot._hoverPopPad)
+                spacing: Tokens.spaceLg
+            }
+        }
+
+        // ── Custom standalone vertical scrollbar ──────────────────────────
+        // Reasons to avoid the attached Flickable.ScrollBar.vertical:
+        //  • Qt fixes x at flickable.right and ignores anchors.rightMargin
+        //    overrides — can't centre the thumb in the reserve column.
+        //  • Doesn't reflow on AppPalette.scale changes (cached layout).
+        // This standalone ScrollBar binds bidirectionally to contentFlick
+        // via size/position and writes contentY when dragged. Full control
+        // over geometry, width and styling.
+        ScrollBar {
+            id: vScroll
+            orientation: Qt.Vertical
+            policy: contentFlick.contentHeight > contentFlick.height + 1
+                    ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+
+            parent: panel
+            anchors.top: contentFlick.top
+            anchors.bottom: contentFlick.bottom
+            anchors.right: contentFlick.right
+            anchors.rightMargin: Math.round((panelRoot.scrollBarReservePx - panelRoot._scrollThumbW) / 2)
+            width: panelRoot._scrollThumbW
+            implicitWidth: panelRoot._scrollThumbW
+            z: 4
+
+            size: contentFlick.contentHeight > 0
+                  ? Math.min(1, contentFlick.height / contentFlick.contentHeight) : 0
+            position: contentFlick.contentHeight > 0
+                      ? contentFlick.contentY / contentFlick.contentHeight : 0
+            stepSize: 0.04
+            active: contentFlick.movingVertically || pressed || hovered
+
+            property bool _shown: false
+            Timer { id: vScrollHideTimer; interval: panelRoot.scrollAutoHideMs; onTriggered: vScroll._shown = false }
+            onActiveChanged: { if (active) { vScrollHideTimer.stop(); vScroll._shown = true } else vScrollHideTimer.restart() }
+            onVisibleChanged: if (visible) { vScroll._shown = true; vScrollHideTimer.restart() }
+            Connections {
+                target: contentFlick
+                function onContentYChanged() { vScroll._shown = true; if (!vScroll.active) vScrollHideTimer.restart() }
+            }
+
+            onPositionChanged: {
+                if (vScroll.pressed) {
+                    contentFlick.contentY = vScroll.position * contentFlick.contentHeight
+                }
+            }
+
+            contentItem: Rectangle {
+                implicitWidth: vScroll.width
+                radius: width / 2
+                color: vScroll.pressed
+                       ? AppPalette.text
+                       : (vScroll.hovered ? AppPalette.textSecond : AppPalette.textMuted)
+                opacity: !vScroll._shown ? 0.0
+                         : (vScroll.pressed ? 0.85 : (vScroll.hovered ? 0.65 : 0.45))
+                Behavior on color   { ColorAnimation { duration: 120 } }
+                Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+            }
+            background: Item {}
+        }
+
+        // ── Scroll-edge fade overlays ─────────────────────────────────────
+        // Cheap: GPU-rendered Rectangle gradients. They sit on top of the
+        // Flickable (z: 3) and fade content into panelColor where it slides
+        // out of view. Hidden when scrolled to the edge (atYBeginning/End).
+        readonly property color _fadeStart: panelRoot.panelColor
+        readonly property color _fadeEnd: Qt.rgba(panelRoot.panelColor.r,
+                                                  panelRoot.panelColor.g,
+                                                  panelRoot.panelColor.b, 0)
+        readonly property int _fadeHeight: Math.round(24 * AppPalette.scale)
+
+        readonly property bool _stickyHeaderAtTop: {
+            var _dep = contentFlick.contentY
+            if (!panelRoot.store || !panelRoot.store._settingsGroupInstances)
+                return false
+            var arr = panelRoot.store._settingsGroupInstances
+            for (var i = 0; i < arr.length; ++i) {
+                var g = arr[i]
+                if (!g || !g._bodyShown)
+                    continue
+                if (g._pinningToTop)
+                    return true
+                if (g._headerFade > 0.01 && g._headerTopInFlick <= panel._fadeHeight + 0.5)
+                    return true
+            }
+            return false
+        }
+
+        Rectangle {
+            id: topFade
+            x: contentFlick.x
+            y: contentFlick.y
+            width: contentFlick.width - panelRoot.scrollBarReservePx
+            height: panel._fadeHeight
+            z: 3
+            opacity: (contentFlick.atYBeginning || panel._stickyHeaderAtTop) ? 0.0 : 1.0
+            visible: opacity > 0.01
+            Behavior on opacity {
+                enabled: !panel._stickyHeaderAtTop
+                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            }
+
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: panel._fadeStart }
+                GradientStop { position: 1.0; color: panel._fadeEnd }
+            }
+        }
+
+        Rectangle {
+            id: bottomFade
+            x: contentFlick.x
+            y: contentFlick.y + contentFlick.height - height
+            width: contentFlick.width - panelRoot.scrollBarReservePx
+            height: panel._fadeHeight
+            z: 3
+            opacity: contentFlick.atYEnd ? 0.0 : 1.0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: panel._fadeEnd }
+                GradientStop { position: 1.0; color: panel._fadeStart }
+            }
+        }
+
+        Item {
+            id: subPageHost
+            anchors.top: topSection.bottom
+            anchors.bottom: parent.bottom
+            width: panel.width
+            z: 5                                   // above content (2), fades (3), scrollbar (4)
+            clip: true
+            x: panelRoot.subPageOpen ? 0 : -width
+            visible: panelRoot.subPage !== null && (panelRoot.subPageOpen || x > -width + 0.5)
+
+            Behavior on x {
+                NumberAnimation { duration: Anim.subpageMs; easing.type: Anim.subpageEasing }
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                color: panelRoot.panelColor
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.AllButtons
+                    onPressed: function(mouse) { mouse.accepted = true }
+                    onWheel: function(wheel) { wheel.accepted = true }
+                }
+            }
+
+            Flickable {
+                id: subFlick
+                anchors.fill: parent
+                anchors.leftMargin: Tokens.spaceXl - panelRoot._hoverPopPad
+                anchors.rightMargin: 0
+                anchors.topMargin: Tokens.spaceLg
+                anchors.bottomMargin: Tokens.spaceXl
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.VerticalFlick
+                contentWidth: Math.max(0, width - panelRoot.scrollBarReservePx)
+                contentHeight: Math.max(height, subLoader.implicitHeight)
+                interactive: contentHeight > height + 1
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
+
+                Loader {
+                    id: subLoader
+                    x: panelRoot._hoverPopPad
+                    width: Math.max(0, subFlick.contentWidth - panelRoot._hoverPopPad)
+                    active: panelRoot.subPage !== null
+                    sourceComponent: panelRoot.subPage
+                    onItemChanged: if (panelRoot.subPageOpen) Qt.callLater(panelRoot._focusSubPage)
+                }
+            }
+
+            ScrollBar {
+                id: subVScroll
+                orientation: Qt.Vertical
+                policy: subFlick.contentHeight > subFlick.height + 1
+                        ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+
+                parent: subPageHost
+                anchors.top: subFlick.top
+                anchors.bottom: subFlick.bottom
+                anchors.right: subFlick.right
+                anchors.rightMargin: Math.round((panelRoot.scrollBarReservePx - panelRoot._scrollThumbW) / 2)
+                width: panelRoot._scrollThumbW
+                implicitWidth: panelRoot._scrollThumbW
+                z: 4
+
+                size: subFlick.contentHeight > 0
+                      ? Math.min(1, subFlick.height / subFlick.contentHeight) : 0
+                position: subFlick.contentHeight > 0
+                          ? subFlick.contentY / subFlick.contentHeight : 0
+                stepSize: 0.04
+                active: subFlick.movingVertically || pressed || hovered
+
+                property bool _shown: false
+                Timer { id: subVScrollHideTimer; interval: panelRoot.scrollAutoHideMs; onTriggered: subVScroll._shown = false }
+                onActiveChanged: { if (active) { subVScrollHideTimer.stop(); subVScroll._shown = true } else subVScrollHideTimer.restart() }
+                onVisibleChanged: if (visible) { subVScroll._shown = true; subVScrollHideTimer.restart() }
+                Connections {
+                    target: subFlick
+                    function onContentYChanged() { subVScroll._shown = true; if (!subVScroll.active) subVScrollHideTimer.restart() }
+                }
+
+                onPositionChanged: {
+                    if (subVScroll.pressed)
+                        subFlick.contentY = subVScroll.position * subFlick.contentHeight
+                }
+
+                contentItem: Rectangle {
+                    implicitWidth: subVScroll.width
+                    radius: width / 2
+                    color: subVScroll.pressed
+                           ? AppPalette.text
+                           : (subVScroll.hovered ? AppPalette.textSecond : AppPalette.textMuted)
+                    opacity: !subVScroll._shown ? 0.0
+                             : (subVScroll.pressed ? 0.85 : (subVScroll.hovered ? 0.65 : 0.45))
+                    Behavior on color   { ColorAnimation { duration: 120 } }
+                    Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                }
+                background: Item {}
+            }
+        }
+    }
+
+    Rectangle {
+        id: panelShadow
+
+        y: panel.y
+        width: panelRoot.panelShadowSize
+        height: panel.height
+        x: panelRoot.resolvedSide === "left" ? panel.x + panel.width : panel.x - width
+        z: 1
+        visible: panelRoot.panelShadowEnabled && panelRoot.progress > 0.01
+        opacity: panelRoot.panelShadowOpacity * panelRoot.progress
+
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop {
+                position: 0.0
+                color: panelRoot.resolvedSide === "left" ? AppPalette.shadow0 : "#00000000"
+            }
+            GradientStop {
+                position: 0.45
+                color: AppPalette.shadowMid
+            }
+            GradientStop {
+                position: 1.0
+                color: panelRoot.resolvedSide === "left" ? "#00000000" : AppPalette.shadow0
+            }
+        }
+    }
+}

@@ -1,0 +1,12 @@
+# Source this file: source tools/env-android.sh
+OBP_APP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export OBP_TOOLCHAIN_ROOT="${OBP_TOOLCHAIN_ROOT:-$OBP_APP_ROOT/.toolchain}"
+export JAVA_HOME="$OBP_TOOLCHAIN_ROOT/jdk17/Contents/Home"
+export ANDROID_SDK_ROOT="$OBP_TOOLCHAIN_ROOT/android-sdk"
+export ANDROID_HOME="$ANDROID_SDK_ROOT"
+export ANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/27.3.13750724"
+export QT_HOST_PATH="$OBP_TOOLCHAIN_ROOT/Qt/6.8.3/macos"
+export QT_ANDROID_ROOT="$OBP_TOOLCHAIN_ROOT/Qt/6.8.3/android_arm64_v8a"
+export GRADLE_USER_HOME="$OBP_TOOLCHAIN_ROOT/gradle"
+export ANDROID_USER_HOME="$OBP_TOOLCHAIN_ROOT/android-user"
+export PATH="$OBP_APP_ROOT/.toolchain/python/bin:$JAVA_HOME/bin:$ANDROID_SDK_ROOT/cmdline-tools/12.0/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH"
