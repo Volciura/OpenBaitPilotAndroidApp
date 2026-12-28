@@ -1,4 +1,5 @@
 #include "autopilot_bridge.h"
+#include "fishing_sync.h"
 #include "bridge_wifi.h"
 #include "autopilot_wire.h"
 #include <QRandomGenerator>
@@ -206,6 +207,7 @@ void AutopilotBridge::subscribe() {
 }
 
 void AutopilotBridge::clearWaypoints() {
+    if(fishing_) fishing_->observe(-1,{});
     shownLake_=-1;
     if(!waypoints_.isEmpty()) { waypoints_.clear(); emit waypointsChanged(); }
 }
@@ -232,9 +234,22 @@ bool AutopilotBridge::request(quint8 type,const QByteArray &payload) {
     if(navigationSupported_ && type==2) emit navigationWritableChanged();
     return sent;
 }
+bool AutopilotBridge::fishingPending() const {
+    return fishing_ && !pending_.isEmpty() &&
+           (pendingType_==FishingSync::Info || pendingType_==FishingSync::Read);
+}
+void AutopilotBridge::pumpFishing(qint64 now) {
+    if(!fishing_ || !pending_.isEmpty() || !commandReady() || logs_.active() || backup_.active()) return;
+    QByteArray payload;
+    const auto type=fishing_->next(now,payload);
+    if(type && !request(type,payload)) {
+        pending_.clear();
+        fishing_->timeout(now);
+    }
+}
 bool AutopilotBridge::logPending() const {
     return !pending_.isEmpty() &&
-        (pendingType_==BoatLogTransfer::Info || pendingType_==BoatLogTransfer::Read ||
+        (fishingPending() || pendingType_==BoatLogTransfer::Info || pendingType_==BoatLogTransfer::Read ||
          pendingType_==SdBackupTransfer::List || pendingType_==SdBackupTransfer::Read);
 }
 bool AutopilotBridge::downloadLogs() {
@@ -265,6 +280,7 @@ bool AutopilotBridge::navigationWritable() const {
     return commandReady() && navigationSupported_ && navigationSaveMode_;
 }
 void AutopilotBridge::resetNavigationProfile() {
+    if(fishing_) fishing_->disconnectBoat();
     logs_.interrupt();
     backup_.interrupt();
     const int interrupted=navigationBusy()?pendingType_:0;
@@ -464,6 +480,12 @@ void AutopilotBridge::protocolTick() {
             return;
         }
         if(now-sentAt_<1000) return;
+        // Optional discovery must never force reconnection to older firmware.
+        if(fishingPending() && (retries_>=1 || now-sentAt_>3000)) {
+            pending_.clear();
+            fishing_->timeout(now);
+            return;
+        }
         // Clear old markers on a suspended app or after unsuccessful retries.
         if(now-sentAt_>3000 || retries_>=2) { newSession(); return; }
         ++retries_; sentAt_=now;
@@ -474,7 +496,10 @@ void AutopilotBridge::protocolTick() {
         if(lastRx_.isValid() && lastRx_.elapsed()>8000) { newSession(); return; }
         if(anchorPhase_==AnchorWaitStorage) request(4);
         else if(handshaken_) beginCycle(); else newSession();
-    } else pumpLogs();
+    } else {
+        pumpLogs();
+        pumpFishing(now);
+    }
 }
 void AutopilotBridge::consume(const QByteArray &bytes) {
     const qint64 now=protocolClock_.elapsed();
@@ -505,7 +530,9 @@ void AutopilotBridge::handleFrame(const QByteArray &b) {
         // Read requests can be retried and answered from the STM32 cache.
         // Do not use a cached timestamp to set a control-command clock.
         lastRx_.start();
-        if(type==SdBackupTransfer::List || type==SdBackupTransfer::Read)
+        if(type==FishingSync::Info || type==FishingSync::Read)
+            fishing_->receive(type,result,data,protocolClock_.elapsed());
+        else if(type==SdBackupTransfer::List || type==SdBackupTransfer::Read)
             backup_.receive(type,result,data);
         else logs_.receive(type,result,data);
         return;
@@ -546,6 +573,12 @@ void AutopilotBridge::handleFrame(const QByteArray &b) {
     lastRx_.start(); pending_.clear();
     if(++pointIndex_<10) { request(5,QByteArray(1,char(pointIndex_))); return; }
     shownLake_=cycleLake_;
+    // A lake without Home is a RAM draft, possibly reusing a populated lake slot.
+    if(fishing_) {
+        const bool hasHome=!stagedPoints_.isEmpty() &&
+            stagedPoints_.first().toMap().value("number").toInt()==0;
+        fishing_->observe(hasHome?shownLake_:-1,stagedPoints_);
+    }
     if(waypoints_!=stagedPoints_) { waypoints_=stagedPoints_; emit waypointsChanged(); }
     nextCycleAt_=protocolClock_.elapsed()+5000;
     if(navigationSupported_) emit navigationWritableChanged();

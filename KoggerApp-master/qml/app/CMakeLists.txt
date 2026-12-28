@@ -8,6 +8,7 @@ qt_add_qml_module(kogger_app
         AppSettingsPage.qml
         AutopilotSettingsPage.qml
         BasePanePopup.qml
+        CarpSpotPanel.qml
         BottomTrackEditPopup.qml
         AimPanelSettingsTab.qml
         ConnectionsSettingsPage.qml
@@ -27,6 +28,7 @@ qt_add_qml_module(kogger_app
         FactorySettingsGroup.qml
         FavoriteLayoutCard.qml
         FileOpeningOverlay.qml
+        FishingJournalPanel.qml
         FilesSettingsPage.qml
         FullscreenPanePopup.qml
         GlobalPanePopup.qml

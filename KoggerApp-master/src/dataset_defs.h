@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QString>
 #include <QUuid>
+#include <QVector>
 #include "math_defs.h"
 #include "dsp_defs.h"
 
@@ -517,6 +518,10 @@ struct RecordParameters {
     uint8_t  pulse      = 0;
     uint8_t  boost      = 0;
     uint32_t soundSpeed = 0;
+
+    // Per-epoch measurement, never part of usingRecordParameters_ or the
+    // settings validity test. Shares storage until stripe repair writes.
+    QVector<uint8_t> monoEcho;
 
     bool isNull() const {
         return resol      == 0 &&

@@ -80,6 +80,14 @@ option(KOGGER_MANUAL_TESTING   "Manual testing hooks"                OFF)
 
 qt_add_executable(KoggerApp
     src/autopilot_bridge.h src/autopilot_bridge.cpp src/bridge_wifi.h
+    src/fishing_journal.h src/fishing_journal.cpp
+    src/fishing_sync.h src/fishing_sync.cpp
+    src/carpspot_echo.h src/carpspot_echo.cpp
+    src/carpspot_acoustics.h src/carpspot_acoustics.cpp
+    src/carpspot_model.h src/carpspot_model.cpp
+    src/carpspot_weather.h src/carpspot_weather.cpp
+    src/carpspot_survey.h src/carpspot_survey.cpp src/carpspot_dataset.cpp
+    src/carpspot_advisor.h src/carpspot_advisor.cpp
     src/boat_log_store.h src/boat_log_store.cpp
     src/boat_log_transfer.h src/boat_log_transfer.cpp
     src/sd_backup_transfer.h src/sd_backup_transfer.cpp

@@ -1,4 +1,10 @@
 #include "autopilot_bridge.h"
+#include "fishing_journal.h"
+#include "fishing_sync.h"
+#include "carpspot_advisor.h"
+#include <QStandardPaths>
+#include <QDir>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QQmlContext>
 #include <QQmlApplicationEngine>
@@ -388,7 +394,33 @@ int main(int argc, char *argv[])
     core.initStreamList();
 
     setApplicationDisplayName(app);
+    const auto appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    FishingJournal fishingJournal(QDir(appData).filePath("fishing-journal.sqlite"));
+    FishingSync fishingSync(fishingJournal);
     AutopilotBridge autopilotBridge;
+    autopilotBridge.attachFishing(fishingSync);
+    auto *sonar = core.getDatasetPtr();
+    CarpSpotAdvisor carpSpot(fishingJournal,fishingSync,appData,[sonar](QString *error) {
+        if (core.getIsFileOpening()) {
+            *error=QStringLiteral("Дождитесь открытия файла промера.");
+            return QVector<CarpSpot::Sample>{};
+        }
+        return CarpSpot::collect(sonar,error);
+    });
+    QObject::connect(&app,&QGuiApplication::applicationStateChanged,&carpSpot,[&carpSpot](Qt::ApplicationState s) {
+        carpSpot.setForeground(s==Qt::ApplicationActive);
+    });
+    QObject::connect(sonar, &Dataset::lastTempChanged, &carpSpot, [sonar,&fishingSync,&carpSpot] {
+        if (sonar->getState()==Dataset::DatasetState::kConnection) {
+            const auto time=QDateTime::currentMSecsSinceEpoch();
+            fishingSync.sample(true,sonar->getLastTemp(),time);
+            carpSpot.observeWater(sonar->getLastTemp(),time);
+        }
+    });
+    QObject::connect(sonar, &Dataset::lastBottomTrackDepthChanged, &fishingSync, [sonar,&fishingSync] {
+        if (sonar->getState()==Dataset::DatasetState::kConnection)
+            fishingSync.sample(false,sonar->getLastBottomTrackDepth(),QDateTime::currentMSecsSinceEpoch());
+    });
     auto *navigationWorker=core.getDeviceManagerWrapperPtr()->getWorker();
     const QUuid autopilotUuid=QUuid::createUuid();
     QObject::connect(&autopilotBridge,&AutopilotBridge::navigationFrame,navigationWorker,
@@ -403,6 +435,9 @@ int main(int argc, char *argv[])
     QObject::connect(&autopilotBridge, &AutopilotBridge::navigationStateChanged, navigationWorker,
         &DeviceManager::setAutopilotNavigationState, Qt::QueuedConnection);
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("fishingJournal", &fishingJournal);
+    engine.rootContext()->setContextProperty("fishingSync", &fishingSync);
+    engine.rootContext()->setContextProperty("carpSpot", &carpSpot);
     engine.rootContext()->setContextProperty("autopilotBridge", &autopilotBridge);
     engine.addImportPath("qrc:/");
     engine.addImportPath("qrc:/qml");

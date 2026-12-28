@@ -283,6 +283,10 @@ void Dataset::addChart(const ChannelId& channelId, const ChartParameters& chartP
             recParam = usingRecordParameters_[channelId];
         }
 
+        // Keep only an original single-beam profile. In particular a stripe
+        // synthesized later for a missing ping must never become a measurement.
+        if (data.size() == 1 && chartParams.version == Parsers::v0 && chartParams.errList.isEmpty())
+            recParam.monoEcho = data.constFirst();
         epoch.setChart(channelId, data, resolution, offset);
         epoch.setRecParameters(channelId, recParam);
         epoch.setChartParameters(channelId, chartParams);
@@ -1607,6 +1611,8 @@ void Dataset::updateEpochWithChart(const ChannelId &channelId, const ChartParame
         recParam = usingRecordParameters_[channelId];
     }
 
+    if (data.size() == 1 && chartParams.version == Parsers::v0 && chartParams.errList.isEmpty())
+        recParam.monoEcho = data.constFirst();
     epoch.setChart(channelId, data, resolution, offset);
     epoch.setRecParameters(channelId, recParam);
     epoch.setChartParameters(channelId, chartParams);

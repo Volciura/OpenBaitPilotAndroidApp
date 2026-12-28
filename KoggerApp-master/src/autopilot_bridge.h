@@ -9,6 +9,8 @@
 #include <QTimer>
 #include <QElapsedTimer>
 
+class FishingSync;
+
 class AutopilotBridge : public QObject {
     Q_OBJECT
     Q_PROPERTY(QObject* boatLogs READ boatLogs CONSTANT)
@@ -29,6 +31,8 @@ class AutopilotBridge : public QObject {
     Q_PROPERTY(QVariantMap navigationProfile READ navigationProfile NOTIFY navigationProfileChanged)
 public:
     explicit AutopilotBridge(QObject *parent = nullptr, QString logRoot = {});
+    // Optional. The owner constructs the sync object before this bridge.
+    void attachFishing(FishingSync &sync) { fishing_=&sync; }
     QObject *boatLogs() { return &logs_; }
     Q_INVOKABLE bool downloadLogs();
     QObject *sdBackup() { return &backup_; }
@@ -69,6 +73,9 @@ signals:
     void navigationCommandFinished(int type,int result); // AP_Result, -1 = no confirmation
     void maneuverReceived(QVariantMap sample);
 private:
+    FishingSync *fishing_ = nullptr;
+    bool fishingPending() const;
+    void pumpFishing(qint64 now);
     BoatLogTransfer logs_;
     SdBackupTransfer backup_;
     void pumpLogs();

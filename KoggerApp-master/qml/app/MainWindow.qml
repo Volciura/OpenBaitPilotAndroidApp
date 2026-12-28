@@ -299,6 +299,12 @@ ApplicationWindow {
             }
             return false
         },
+        function() {
+            if (!journalLoader.active) return false
+            if (journalLoader.surface) journalLoader.surface.back()
+            else journalLoader.active = false
+            return true
+        },
         function() {  // 2D-only: Plot2D right-click menu + contact dialog
             if (root._activeLeafMode() !== "2D") return false
             var p = root._activePlot2D()
@@ -885,6 +891,7 @@ ApplicationWindow {
             target: workspaceStore
             function onSettingsPanelOpenChanged() {
                 if (workspaceStore.settingsPanelOpen) {
+                    journalLoader.active = false
                     hotActions.expanded = false
                     hotActions.layoutsMenuOpen = false
                     if (typeof core !== "undefined" && core) core.requestDismissTransientUi()
@@ -894,6 +901,7 @@ ApplicationWindow {
             }
             function onModeSettingsPanelOpenChanged() {
                 if (workspaceStore.modeSettingsPanelOpen) {
+                    journalLoader.active = false
                     hotActions.expanded = false
                     hotActions.layoutsMenuOpen = false
                     if (typeof core !== "undefined" && core) core.requestDismissTransientUi()
@@ -1008,6 +1016,47 @@ ApplicationWindow {
             onDeviceTriggered: function(devIndex) {
                 workspaceStore.openDeviceSettingsForIndex(devIndex)
                 refreshConnectionsIndicator()
+            }
+        }
+
+        // A boat event only updates the badge. Never take focus or obscure the map
+        // until the operator explicitly opens the journal.
+        KButton {
+            id: fishingButton
+            objectName: "openFishingJournal"
+            readonly property int pendingCount: typeof fishingJournal !== "undefined" ? fishingJournal.pending.length : 0
+            visible: typeof fishingJournal !== "undefined" && !journalLoader.active && hotActions.visible
+                     && hotActions.showToggleButton && !hotActions.expanded && !workspaceStore.inputLocked
+            z: ZOrder.hotActions
+            readonly property bool wrap: hotActions.x + hotActions.width + implicitWidth
+                                         + 2 * hotActions.quickActionSpacing > mainLayer.width
+            x: hotActions.x + (wrap ? hotActions.panelPaddingX : hotActions.width + hotActions.quickActionSpacing)
+            y: hotActions.y + hotActions.panelPaddingX + (wrap ? hotActions.leadingClusterHeight + hotActions.quickActionSpacing : 0)
+            height: hotActions.controlHeight
+            cornerRadius: height / 2
+            text: pendingCount ? qsTr("Рыбалка · %1").arg(pendingCount) : qsTr("Рыбалка")
+            normalBg: pendingCount ? AppPalette.linkIdleBg : AppPalette.card
+            textColor: pendingCount ? AppPalette.linkIdleText : AppPalette.textStrong
+            hoverBg: pendingCount ? AppPalette.linkIdleBg : AppPalette.cardHover
+            onClicked: journalLoader.active = true
+        }
+
+        Loader {
+            id: journalLoader
+            readonly property FishingJournalPanel surface: item as FishingJournalPanel
+            anchors.right: parent.right
+            height: parent.height
+            width: Math.min(parent.width, Math.round(420 * AppPalette.scale))
+            z: ZOrder.settingsSidebar - 1
+            active: false
+            focus: active
+            sourceComponent: FishingJournalPanel {
+                journal: fishingJournal
+                sync: fishingSync
+                onCloseRequested: {
+                    journalLoader.active = false
+                    mainLayer.forceActiveFocus()
+                }
             }
         }
 
@@ -1206,6 +1255,7 @@ ApplicationWindow {
             target: workspaceStore
             property: "pointerOverSidebar"
             value: settingsSidebar.pointerInside || modeSettingsPanel.pointerInside
+                   || (journalLoader.surface !== null && journalLoader.surface.pointerInside)
         }
 
         Loader {

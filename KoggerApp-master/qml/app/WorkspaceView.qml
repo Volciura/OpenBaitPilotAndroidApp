@@ -640,11 +640,359 @@ Item {
                 }
             }
 
+            // This canvas is independent of the frequently repainted waypoint layer.
+            // Plot only measured cells. Empty water between tracks stays transparent.
+            Canvas {
+                id: echoOverlay
+                objectName: "carpEchoOverlay"
+                anchors.fill: parent
+                z: 9
+                readonly property var advisor: typeof carpSpot === "undefined" ? null : carpSpot
+                readonly property int layerIndex: advisor ? (advisor.echoLayer || 0) : 0
+                readonly property var scaleInfo: [
+                    null,
+                    [qsTr("Глубина"), qsTr("Мельче"), qsTr("Глубже"),
+                     ["#fef4bd","#a3e6ce","#4bd9cc","#27a9d8","#3e82eb","#5856cc","#51258d"]],
+                    [qsTr("Сила эха"), qsTr("Слабее"), qsTr("Сильнее"),
+                     ["#4a3584","#6566b6","#9b85c2","#d7aec4","#ffc690","#ff8944","#ee4638"]],
+                    [qsTr("Рассеяние"), qsTr("Слабее"), qsTr("Сильнее"),
+                     ["#2f6888","#5899ab","#8ecac3","#efe7b2","#f1b878","#ea784e","#b33852"]],
+                    [qsTr("Покрытие травой"), "0%", "100%",
+                     ["#f7e3bd","#d4e698","#a1db71","#63ca70","#28a76a","#0b7e65","#044d49"]],
+                    [qsTr("Грунт по эталонам"), qsTr("Твёрже"), qsTr("Мягче"),
+                     ["#503652","#80516b","#b07072","#dc966d","#f0b976","#ffda8f","#fff4c9"]]
+                ][layerIndex]
+                readonly property var cells: {
+                    if (!scaleInfo) return []
+                    const result = []
+                    const colors = scaleInfo[3]
+                    for (const p of (advisor.echoCells || [])) {
+                        if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)
+                            || !Number.isFinite(p.value) || p.value < 0 || p.value > 1) continue
+                        result.push({lat: p.lat, lon: p.lon, tint: colors[Math.round(p.value * (colors.length - 1))]})
+                    }
+                    return result
+                }
+                visible: cells.length > 0
+                onCellsChanged: requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+                // There is no common camera signal across all map/3D modes.
+                // Check a few projected positions rather than paint 8,000 cells at rest.
+                Timer {
+                    property string previous: ""
+                    running: echoOverlay.visible
+                    repeat: true
+                    interval: 100
+                    onTriggered: {
+                        const points = echoOverlay.cells
+                        const n = Math.min(points.length, 7)
+                        let stamp = ""
+                        for (let i = 0; i < n; ++i) {
+                            const p = points[Math.round(i * (points.length - 1) / Math.max(1, n - 1))]
+                            const pos = scene3dView.projectAutopilotWaypoint(p.lat, p.lon)
+                            stamp += pos.visible + "/" + Math.round(pos.x) + "/" + Math.round(pos.y) + ";"
+                        }
+                        if (stamp !== previous) {
+                            previous = stamp
+                            echoOverlay.requestPaint()
+                        }
+                    }
+                }
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    for (const p of cells) {
+                        const pos = scene3dView.projectAutopilotWaypoint(p.lat, p.lon)
+                        if (!pos.visible) continue
+                        const x = Math.round(pos.x), y = Math.round(pos.y)
+                        ctx.fillStyle = "rgba(16, 29, 42, 0.60)"
+                        ctx.fillRect(x - 3, y - 3, 7, 7)
+                        ctx.fillStyle = p.tint
+                        ctx.fillRect(x - 2, y - 2, 5, 5)
+                    }
+                }
+            }
+
+            Rectangle {
+                id: echoLegend
+                objectName: "carpEchoLegend"
+                parent: workspace.active3DHostItem ? workspace.active3DHostItem.parent : scene3dView
+                z: 0.6
+                anchors.left: parent.left
+                anchors.leftMargin: 10
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 18 + AppPalette.splitHitSizePx / 2 + Math.round(40 * AppPalette.scale)
+                width: 212
+                height: 66
+                radius: 9
+                color: "#ee142334"
+                border.color: "#505f70"
+                visible: echoOverlay.visible && !autopilotPointOverlay.detail
+                         && parent.width >= width + 76 && parent.height >= height + anchors.bottomMargin + 60
+                readonly property var info: echoOverlay.scaleInfo || ["", "", "", []]
+                Column {
+                    x: 11
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    width: 147
+                    Text {
+                        color: "#ffffff"
+                        font.pixelSize: 13
+                        font.bold: true
+                        text: echoLegend.info[0]
+                    }
+                    Row {
+                        Repeater {
+                            model: echoLegend.info[3]
+                            Rectangle { required property string modelData; width: 21; height: 8; color: modelData }
+                        }
+                    }
+                    Item {
+                        width: parent.width
+                        height: Math.max(lowLabel.implicitHeight, highLabel.implicitHeight)
+                        Text { id: lowLabel; font.pixelSize: 12; color: "#e1ecf5"; text: echoLegend.info[1] }
+                        Text { id: highLabel; anchors.right: parent.right; font.pixelSize: 12; color: "#e1ecf5"; text: echoLegend.info[2] }
+                    }
+                }
+                KButton {
+                    objectName: "closeCarpEchoLayer"
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right
+                    anchors.rightMargin: 5
+                    width: 44
+                    height: 44
+                    horizontalPadding: 0
+                    normalBg: "transparent"
+                    normalBorder: "transparent"
+                    hoverBg: "#35485e"
+                    textColor: "#ffffff"
+                    fontPixelSize: 22
+                    text: "×"
+                    toolTipText: qsTr("Скрыть слой промера")
+                    Accessible.name: toolTipText
+                    enabled: !workspace.store || (!workspace.store.editableMode && !workspace.store.inputLocked
+                                                 && workspace.store.modePickerLeafId === -1)
+                    onClicked: echoOverlay.advisor.echoLayer = 0
+                }
+            }
+
             // Read-only live points from the lake chosen by STM32. Uses the same
             // camera/projection as the existing map; no separate map or editable contacts.
             Canvas {
                 id: autopilotPointOverlay
                 objectName: "autopilotPointOverlay"
+                // Keep archived places read-only. Slot numbers are only labels.
+                readonly property int historyLake: fishingSync.currentLake >= 0
+                    ? fishingSync.currentLake : (fishingJournal.session.id ? fishingJournal.session.lake : -1)
+                readonly property var history: {
+                    if (!fishingSync.historyVisible) return []
+                    const lake = historyLake
+                    return fishingJournal.places.filter(p => (lake < 0 || p.lake === lake)
+                        && (p.deployments || p.currentSlot))
+                }
+                property var targets: []
+                property int selectedId: 0
+                readonly property var detail: selectedId ? history.find(p => p.id === selectedId) : null
+                onHistoryChanged: {
+                    targets = []
+                    if (selectedId && !history.some(p => p.id === selectedId)) selectedId = 0
+                    requestPaint()
+                }
+                function historyColor(place) {
+                    const hours = place.confirmedHours
+                    if (hours < 4) return "#a8b4c3"
+                    if (!place.bites && hours >= 8) return "#ff665a"
+                    return place.bites * 4 >= hours ? "#3bd18d" : "#ffd257"
+                }
+                function drawHistory(ctx) {
+                    const hits = []
+                    const occupied = {}
+                    for (const p of history) {
+                        const pos = scene3dView.projectAutopilotWaypoint(p.lat, p.lon)
+                        if (!pos.visible) continue
+                        hits.push({x: pos.x, y: pos.y, id: p.id})
+                        const tint = historyColor(p)
+                        const live = p.currentSlot && p.lake === fishingSync.currentLake
+                        ctx.beginPath()
+                        ctx.arc(pos.x, pos.y, live ? 14 : 8, 0, 2 * Math.PI)
+                        ctx.fillStyle = live ? "#60212934" : tint
+                        ctx.fill()
+                        ctx.lineWidth = 3
+                        ctx.strokeStyle = p.id === selectedId ? "white" : (live ? tint : "#242b38")
+                        ctx.stroke()
+                        const col = Math.round(pos.x / 96), row = Math.round(pos.y / 20)
+                        const cell = col + "/" + row
+                        if (occupied[cell]) continue
+                        occupied[cell] = true
+                        const label = (p.maxKg >= 10 ? "★ " : "") + "М" + p.id + " · "
+                                      + p.bites + "/" + Number(p.confirmedHours).toFixed(1) + "ч"
+                        ctx.font = "bold 12px sans-serif"
+                        ctx.textAlign = "center"
+                        ctx.textBaseline = "top"
+                        ctx.lineWidth = 3
+                        ctx.strokeStyle = "#18222c"
+                        ctx.strokeText(label, pos.x, pos.y + 17)
+                        ctx.fillStyle = tint
+                        ctx.fillText(label, pos.x, pos.y + 17)
+                    }
+                    targets = hits
+                }
+                // Model outputs are local overlays only. Never publish them as boat waypoints.
+                readonly property var recommendations: (echoOverlay.advisor && echoOverlay.advisor.markers) || []
+                onRecommendationsChanged: requestPaint()
+                Connections {
+                    target: echoOverlay.advisor
+                    ignoreUnknownSignals: true
+                    function onFocusRequested(lat, lon, radius) {
+                        if (!scene3dView.visible) return
+                        const delta = Math.max(12, 2.2 * radius) / 111195
+                        scene3dView.fitAutopilotWaypoints([
+                            {latitude: lat - delta, longitude: lon},
+                            {latitude: lat + delta, longitude: lon}
+                        ])
+                        autopilotPointOverlay.requestPaint()
+                    }
+                }
+                function drawRecommendations(ctx) {
+                    const used = []
+                    const marks = recommendations.slice().sort((a,b) => Number(b.selected) - Number(a.selected))
+                    for (const p of marks) {
+                        const pos = scene3dView.projectAutopilotWaypoint(p.lat,p.lon)
+                        if (!pos.visible) continue
+                        const tint = !p.rank ? "#ffbc6b" : p.selected ? "#fff397" : "#6affed"
+                        const delta = p.radius / 111195
+                        const lonDelta = delta / Math.cos(p.lat * Math.PI / 180)
+                        // Project the whole footprint so an oblique camera gives an ellipse.
+                        ctx.beginPath()
+                        let visibleRing = true
+                        for (let i=0; i<20; ++i) {
+                            const a = i * Math.PI / 10
+                            const v = scene3dView.projectAutopilotWaypoint(p.lat+delta*Math.sin(a),
+                                                                           p.lon+lonDelta*Math.cos(a))
+                            if (!v.visible) { visibleRing = false; break }
+                            if (!i) ctx.moveTo(v.x,v.y)
+                            else ctx.lineTo(v.x,v.y)
+                        }
+                        if (visibleRing) {
+                            ctx.closePath()
+                            ctx.fillStyle = p.rank ? "rgba(57,213,191,0.16)" : "rgba(255,172,78,0.16)"
+                            ctx.fill()
+                            ctx.lineWidth = p.selected ? 3 : 1.5
+                            ctx.strokeStyle = tint
+                            ctx.stroke()
+                        }
+                        ctx.beginPath()
+                        ctx.arc(pos.x,pos.y,p.selected?19:16,0,2*Math.PI)
+                        ctx.lineWidth = p.selected?3:2
+                        ctx.strokeStyle = tint
+                        ctx.stroke()
+                        const label = (p.rank ? "AI " + p.rank : "AI ?") + " · " + Math.round(p.finalScore)
+                        const left = Math.max(2,Math.min(width-88,pos.x+(pos.x > width-112 ? -105:20)))
+                        let top = Math.max(2,Math.min(height-26,pos.y-29))
+                        for (let k=0; k<5 && used.some(b => Math.abs(b.x-left)<88 && Math.abs(b.y-top)<25); ++k)
+                            top = (top+27 < height-25 ? top+27 : Math.max(2,pos.y-58))
+                        used.push({x:left,y:top})
+                        ctx.beginPath()
+                        ctx.moveTo(pos.x+(left<pos.x?-15:15),pos.y-6)
+                        ctx.lineTo(left+43,top+12)
+                        ctx.lineWidth = 1.5
+                        ctx.strokeStyle = tint
+                        ctx.stroke()
+                        ctx.fillStyle = "#132932"
+                        ctx.fillRect(left,top,86,24)
+                        ctx.lineWidth = 1
+                        ctx.strokeRect(left,top,86,24)
+                        ctx.fillStyle = tint
+                        ctx.textAlign = "center"
+                        ctx.textBaseline = "middle"
+                        ctx.font = "bold 13px sans-serif"
+                        ctx.fillText(label,left+43,top+12)
+                    }
+                }
+                function pointAt(x, y) {
+                    let closest = 22 * 22, id = 0
+                    for (const hit of targets) {
+                        const dx = x - hit.x, dy = y - hit.y
+                        const d = dx * dx + dy * dy
+                        if (d < closest) {
+                            id = hit.id
+                            closest = d
+                        }
+                    }
+                    return id
+                }
+                // The input bridge is a sibling above the rendered scene. Intercept
+                // only marker presses below the toolbars, keeping map gestures intact.
+                Item {
+                    parent: workspace.active3DHostItem ? workspace.active3DHostItem.parent : scene3dView
+                    anchors.fill: parent
+                    z: 0.5
+                    clip: true
+                    visible: autopilotPointOverlay.visible && autopilotPointOverlay.history.length > 0
+                    enabled: !workspace.store || (!workspace.store.editableMode && !workspace.store.inputLocked
+                                                   && workspace.store.modePickerLeafId === -1)
+                    MouseArea {
+                        anchors.fill: parent
+                        property int marker: 0
+                        onPressed: function(mouse) {
+                            marker = autopilotPointOverlay.pointAt(mouse.x, mouse.y)
+                            mouse.accepted = marker > 0
+                            if (!marker) autopilotPointOverlay.selectedId = 0
+                        }
+                        onReleased: function(mouse) {
+                            if (marker && marker === autopilotPointOverlay.pointAt(mouse.x, mouse.y))
+                                autopilotPointOverlay.selectedId = marker
+                        }
+                    }
+                    Rectangle {
+                        id: historyCard
+                        readonly property var place: autopilotPointOverlay.detail
+                        visible: !!place
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 12
+                        radius: 8
+                        color: "#ed18222c"
+                        width: Math.min(360, Math.max(0, parent.width - 16))
+                        height: detailText.implicitHeight + 20
+                        border.color: place ? autopilotPointOverlay.historyColor(place) : "transparent"
+                        Text {
+                            id: detailText
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            anchors.rightMargin: 42
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 14
+                            color: "white"
+                            text: {
+                                const p = historyCard.place
+                                if (!p) return ""
+                                return p.name + qsTr(" · озеро %1").arg(p.lake)
+                                     + (p.currentSlot ? (p.lake === fishingSync.currentLake
+                                        ? qsTr(" · №%1") : qsTr(" · в памяти №%1")).arg(p.currentSlot) : qsTr(" · архив"))
+                                     + qsTr("\n%1 покл. за %2 уд.-ч · карпов %3").arg(p.bites)
+                                         .arg(Number(p.confirmedHours).toFixed(1)).arg(p.carp)
+                                     + (p.maxKg ? qsTr(" · макс. %1 кг").arg(Number(p.maxKg).toFixed(2)) : "")
+                                     + (p.later ? qsTr("\nБез итога %1").arg(p.later) : "")
+                            }
+                        }
+                        Text {
+                            anchors.right: parent.right
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "×"
+                            font.pixelSize: 23
+                            color: "white"
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: autopilotPointOverlay.selectedId = 0
+                        }
+                    }
+                }
                 anchors.fill: parent
                 z: 10
                 onWidthChanged: requestPaint()
@@ -652,6 +1000,7 @@ Item {
                 onPaint: {
                     var ctx = getContext("2d")
                     ctx.clearRect(0, 0, width, height)
+                    if (history.length) drawHistory(ctx)
                     var points = autopilotBridge.waypoints
                     for (var i = 0; i < points.length; ++i) {
                         var point = points[i]
@@ -673,11 +1022,13 @@ Item {
                         ctx.fillStyle = "white"
                         ctx.fillText(point.label, pos.x, pos.y - 12)
                     }
+                    if (recommendations.length) drawRecommendations(ctx)
                 }
                 Timer {
-                    interval: 33
+                    interval: autopilotPointOverlay.history.length || autopilotPointOverlay.recommendations.length ? 80 : 33
                     repeat: true
-                    running: scene3dView.visible && autopilotBridge.waypoints.length > 0
+                    running: scene3dView.visible && (autopilotBridge.waypoints.length > 0 || autopilotPointOverlay.history.length > 0
+                                                       || autopilotPointOverlay.recommendations.length > 0)
                     onTriggered: autopilotPointOverlay.requestPaint()
                 }
                 Connections {

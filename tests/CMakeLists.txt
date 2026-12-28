@@ -2,15 +2,20 @@ cmake_minimum_required(VERSION 3.22)
 project(AutopilotBridgeTests LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_AUTOMOC ON)
-find_package(Qt6 REQUIRED COMPONENTS Core Network Test Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Core Network Test Concurrent Sql)
 enable_testing()
 add_library(boat_logs STATIC
+    ../KoggerApp-master/src/fishing_journal.cpp ../KoggerApp-master/src/fishing_journal.h
+    ../KoggerApp-master/src/fishing_sync.cpp ../KoggerApp-master/src/fishing_sync.h
     ../KoggerApp-master/src/sd_backup_transfer.cpp ../KoggerApp-master/src/sd_backup_transfer.h
     ../KoggerApp-master/src/sd_backup_store.cpp ../KoggerApp-master/src/sd_backup_store.h
     ../KoggerApp-master/src/boat_log_transfer.cpp ../KoggerApp-master/src/boat_log_transfer.h
     ../KoggerApp-master/src/boat_log_store.cpp ../KoggerApp-master/src/boat_log_store.h)
 target_include_directories(boat_logs PUBLIC ../KoggerApp-master/src)
-target_link_libraries(boat_logs PUBLIC Qt6::Core Qt6::Concurrent)
+target_link_libraries(boat_logs PUBLIC Qt6::Core Qt6::Concurrent Qt6::Sql)
+add_executable(fishing_journal_test fishing_journal_test.cpp)
+target_link_libraries(fishing_journal_test PRIVATE boat_logs Qt6::Test)
+add_test(NAME fishing_journal COMMAND fishing_journal_test)
 add_executable(boat_log_store_test boat_log_store_test.cpp)
 target_link_libraries(boat_log_store_test PRIVATE boat_logs Qt6::Test)
 add_test(NAME boat_log_store COMMAND boat_log_store_test)
@@ -41,6 +46,12 @@ if(EXISTS "${OBP_FIRMWARE_DIR}/Core/Src/bridge_protocol.c")
     add_library(firmware_protocol STATIC ${FIRMWARE_SOURCES})
     set_target_properties(firmware_protocol PROPERTIES AUTOMOC OFF)
     target_include_directories(firmware_protocol PUBLIC "${OBP_FIRMWARE_DIR}/Core/Inc")
+    if(EXISTS "${OBP_FIRMWARE_DIR}/Core/Inc/fishing_journal.h")
+        add_executable(fishing_sync_test fishing_sync_test.cpp
+            ../KoggerApp-master/src/autopilot_bridge.cpp ../KoggerApp-master/src/autopilot_bridge.h)
+        target_link_libraries(fishing_sync_test PRIVATE boat_logs firmware_protocol Qt6::Network Qt6::Test)
+        add_test(NAME fishing_sync COMMAND fishing_sync_test)
+    endif()
     add_executable(waypoint_sync_test waypoint_sync_test.cpp ../KoggerApp-master/src/autopilot_bridge.cpp ../KoggerApp-master/src/autopilot_bridge.h)
     target_include_directories(waypoint_sync_test PRIVATE ../KoggerApp-master/src)
     target_link_libraries(waypoint_sync_test PRIVATE boat_logs firmware_protocol Qt6::Core Qt6::Network Qt6::Test)
@@ -74,3 +85,23 @@ add_executable(navigation_freshness_test navigation_freshness_test.cpp
 target_include_directories(navigation_freshness_test PRIVATE ../KoggerApp-master/src)
 target_link_libraries(navigation_freshness_test PRIVATE boat_logs Qt6::Core Qt6::Network Qt6::Test)
 add_test(NAME navigation_freshness COMMAND navigation_freshness_test)
+
+# The controller accepts a frozen sample source. The live Kogger Dataset adapter
+# is compiled only in the Android app, keeping host tests independent of Qt Quick.
+add_library(carpspot STATIC
+    ../KoggerApp-master/src/carpspot_echo.cpp
+    ../KoggerApp-master/src/carpspot_acoustics.cpp
+    ../KoggerApp-master/src/carpspot_model.cpp
+    ../KoggerApp-master/src/carpspot_weather.cpp
+    ../KoggerApp-master/src/carpspot_survey.cpp
+    ../KoggerApp-master/src/carpspot_advisor.cpp ../KoggerApp-master/src/carpspot_advisor.h)
+target_link_libraries(carpspot PUBLIC boat_logs Qt6::Network)
+foreach(part IN ITEMS model survey advisor echo acoustics)
+    set(t carpspot_${part}_test)
+    add_executable(${t} ${t}.cpp)
+    target_link_libraries(${t} PRIVATE carpspot Qt6::Test)
+    add_test(NAME carpspot_${part} COMMAND ${t})
+endforeach()
+if(EXISTS "${OBP_FIRMWARE_DIR}/tools/carpspot/example.json")
+    target_compile_definitions(carpspot_model_test PRIVATE OBP_FIRMWARE_DIR="${OBP_FIRMWARE_DIR}")
+endif()
