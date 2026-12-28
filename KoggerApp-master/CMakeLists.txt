@@ -80,6 +80,10 @@ option(KOGGER_MANUAL_TESTING   "Manual testing hooks"                OFF)
 
 qt_add_executable(KoggerApp
     src/autopilot_bridge.h src/autopilot_bridge.cpp src/bridge_wifi.h
+    src/boat_log_store.h src/boat_log_store.cpp
+    src/boat_log_transfer.h src/boat_log_transfer.cpp
+    src/sd_backup_transfer.h src/sd_backup_transfer.cpp
+    src/sd_backup_store.h src/sd_backup_store.cpp
     src/main.cpp
     src/settings_migration.h       src/settings_migration.cpp
 

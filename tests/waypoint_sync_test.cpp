@@ -27,6 +27,152 @@ struct StoredSettings {
 class WaypointSyncTest : public QObject {
     Q_OBJECT
 private slots:
+#ifdef BRIDGE_NAV_VERSION
+    void navigationCommands() {
+        QTemporaryDir settings;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
+        QCoreApplication::setOrganizationName("OBP-Navigation-Test");
+        QCoreApplication::setApplicationName("Navigation");
+        Autopilot firmware;
+        Autopilot_Init(&firmware,nullptr,0);
+        firmware.rc_ok=firmware.gps_ok=1; firmware.mode=RC_SAVE;
+        const NavPoint origin={500000000,300000000};
+        firmware.waypoints.selected=1;
+        firmware.waypoints.lakes[0].points[0]={origin,1,0};
+        GPS_Data gps={};
+        gps.latitude_e7=origin.lat_e7; gps.longitude_e7=origin.lon_e7;
+        gps.valid=gps.motion_valid=gps.fix_quality=1; gps.satellites=10; gps.hdop=1;
+        OrientationData orientation={};
+        BridgeProtocol protocol={};
+        QUdpSocket server; QVERIFY(server.bind(QHostAddress(QHostAddress::LocalHost),0));
+        ObpMavParser parser{}; ObpTunnelRx tunnel{}; uint8_t seq=0; uint32_t transfer=0;
+        QElapsedTimer clock; clock.start();
+        QList<int> commands;
+        bool legacy=true, loseScanReply=false;
+        quint32 extraDelay=0;
+        connect(&server,&QUdpSocket::readyRead,this,[&] {
+            while(server.hasPendingDatagrams()) {
+                const auto packet=server.receiveDatagram();
+                const uint32_t now=900000+uint32_t(clock.elapsed())+extraDelay;
+                gps.rmc_ms=gps.gga_ms=orientation.timestamp_ms=now;
+                for(unsigned char byte:packet.data()) {
+                    if(!obp_mav_feed(&parser,byte,now)) continue;
+                    const auto n=obp_tunnel_accept(&tunnel,parser.bytes,1,1,now);
+                    if(!n) continue;
+                    const auto raw=AutopilotWire::decode(QByteArray(reinterpret_cast<char*>(tunnel.bytes),int(n)-1));
+                    QVERIFY(raw.size()>=20);
+                    int type=quint8(raw[1]);
+                    if(type==7 || type>=9) commands.append(type);
+                    uint8_t out[BRIDGE_FRAME_MAX];
+                    size_t size=0;
+                    for(size_t i=0;i<n;++i)
+                        size=BridgeProtocol_Feed(&protocol,tunnel.bytes[i],&firmware,&gps,&orientation,now,out);
+                    QVERIFY(size>0);
+                    if(loseScanReply && type==11) continue;
+                    if(legacy && type==9) {
+                        QByteArray error; AutopilotWire::put16(error,AP_BAD_COMMAND);
+                        const auto reply=AutopilotWire::frame(9|0x80,protocol.session,protocol.last_seq,error,now);
+                        size=reply.size(); std::memcpy(out,reply.constData(),size);
+                    }
+                    uint8_t batch[OBP_TUNNEL_BATCH_MAX];
+                    const size_t bytes=obp_tunnel_pack(out,size,++transfer,1,1,255,190,&seq,batch);
+                    server.writeDatagram(reinterpret_cast<char*>(batch),int(bytes),packet.senderAddress(),packet.senderPort());
+                }
+            }
+        });
+        AutopilotBridge bridge;
+        QSignalSpy completed(&bridge,&AutopilotBridge::navigationCommandFinished);
+        QSignalSpy samples(&bridge,&AutopilotBridge::maneuverReceived);
+        auto profile=bridge.profile(); profile["host"]="127.0.0.1"; profile["port"]=server.localPort();
+        QVERIFY(bridge.saveProfile(profile)); bridge.start();
+        QTRY_COMPARE_WITH_TIMEOUT(bridge.waypoints().size(),1,3000);
+        QVERIFY(commands.isEmpty() && bridge.homeAnchorWritable());
+        QVERIFY(bridge.requestNavigationProfile());
+        QTRY_VERIFY(!bridge.navigationBusy());
+        QCOMPARE(completed.last()[1].toInt(),int(AP_BAD_COMMAND));
+        QVERIFY(!bridge.navigationSupported() && bridge.homeAnchorWritable());
+        QCOMPARE(bridge.waypoints().size(),1);
+        legacy=false;
+        QVERIFY(bridge.requestNavigationProfile());
+        QTRY_VERIFY(bridge.navigationWritable());
+        QVERIFY(!bridge.navigationProfile()["headingValid"].toBool());
+        QVariantMap options={{"flags",15},{"anglerKnown",true},{"latitude",-34.1234567},
+                             {"longitude",177.9876543},{"marginM",1.25}};
+        auto invalid=options; invalid["anglerKnown"]=false;
+        QVERIFY(!bridge.setNavigationProfile(invalid));
+        invalid=options; invalid["marginM"]=0;
+        QVERIFY(!bridge.setNavigationProfile(invalid));
+        QVERIFY(bridge.setNavigationProfile(options));
+        QVERIFY(!bridge.requestNavigationProfile() && !bridge.setNavigationProfile(options));
+        QTRY_VERIFY(!bridge.navigationBusy());
+        QCOMPARE(commands,QList<int>({9,9,10,9}));
+        QCOMPARE(firmware.navigation.flags,15);
+        QCOMPARE(firmware.navigation.angler.lat_e7,-341234567);
+        QCOMPARE(firmware.navigation.angler.lon_e7,1779876543);
+        QCOMPARE(bridge.navigationProfile()["longitude"].toDouble(),177.9876543);
+        QCOMPARE(bridge.navigationProfile()["marginM"].toDouble(),1.25);
+        QVERIFY(!firmware.pending_save);
+        firmware.mode=RC_GO;
+        options["flags"]=0;
+        QVERIFY(bridge.setNavigationProfile(options));
+        QTRY_VERIFY(!bridge.navigationBusy());
+        QCOMPARE(completed.last()[1].toInt(),int(AP_BAD_MODE));
+        QCOMPARE(firmware.navigation.flags,15);
+        firmware.maneuvers.count=firmware.maneuvers.next=1;
+        auto &sample=firmware.maneuvers.records[0];
+        sample.valid=1; sample.position=origin; sample.sequence=42; sample.hopper_us=1100;
+        QVERIFY(!bridge.requestManeuver(64));
+        QVERIFY(bridge.requestManeuver(0));
+        QTRY_COMPARE(samples.size(),1);
+        QCOMPARE(samples.last()[0].toMap()["sequence"].toInt(),42);
+        QCOMPARE(samples.last()[0].toMap()["hopperUs"].toInt(),1100);
+
+        orientation.heading_valid=orientation.gyro_valid=1; orientation.heading_deg=140;
+        QVariantList corners;
+        for(auto p:{origin,Nav_Project(origin,40,0),Nav_Project(origin,40,20),Nav_Project(origin,0,20)})
+            corners.append(QVariantMap{{"latitude",p.lat_e7/1e7},{"longitude",p.lon_e7/1e7}});
+        QVariantList bands;
+        for(int i=0;i<8;++i)
+            bands.append(QVariantMap{{"depthM",4+i},{"quality",.8},{"missedFraction",0.1}});
+        QVariantMap survey={{"bands",bands},{"beamDeg",60},{"samplesHz",1},{"maxSpeedMps",1.2},
+                           {"turnRadiusM",.7},{"maxLengthM",500},{"oldestAgeMs",30001}};
+        QVERIFY(!bridge.startSmartScan(corners,survey));
+        survey["oldestAgeMs"]=29999;
+        extraDelay=100;
+        QVERIFY(bridge.startSmartScan(corners,survey));
+        QTRY_VERIFY(!bridge.navigationBusy());
+        QCOMPARE(completed.last()[1].toInt(),int(AP_TIMEOUT));
+        QVERIFY(!firmware.scan.active);
+        survey["oldestAgeMs"]=25;
+        QVERIFY(bridge.startSmartScan(corners,survey));
+        QTRY_VERIFY(!bridge.navigationBusy());
+        QCOMPARE(completed.last()[1].toInt(),int(AP_OK));
+        QVERIFY(firmware.scan.active && firmware.smart_scan.adaptive);
+        QVERIFY(bridge.requestNavigationProfile());
+        QTRY_VERIFY(!bridge.navigationBusy());
+        QVERIFY(bridge.navigationProfile()["scanActive"].toBool());
+        QVERIFY(!bridge.navigationWritable());
+        QCOMPARE(bridge.navigationProfile()["correctedHeadingDeg"].toFloat(),140.f);
+        QCOMPARE(bridge.navigationProfile()["lengthM"].toFloat(),firmware.smart_scan.length_m);
+        QVERIFY(bridge.stopScan());
+        QTRY_VERIFY(!bridge.navigationBusy());
+        QVERIFY(!firmware.scan.active);
+        loseScanReply=true;
+        QVERIFY(bridge.startSmartScan(corners,survey));
+        QTRY_VERIFY(firmware.scan.active);
+        QVERIFY(bridge.navigationBusy());
+        const int starts=commands.count(11);
+        bridge.stop();
+        QCOMPARE(completed.last()[1].toInt(),-1);
+        QVERIFY(!bridge.navigationSupported() && !bridge.startSmartScan(corners,survey));
+        bridge.start();
+        QTRY_COMPARE_WITH_TIMEOUT(bridge.waypoints().size(),1,3000);
+        QCOMPARE(commands.count(11),starts);
+        QVERIFY(!bridge.navigationSupported() && !bridge.startSmartScan(corners,survey));
+        bridge.stop();
+    }
+#endif
     void homeAnchorSettings() {
         QTemporaryDir settings;
         QSettings::setDefaultFormat(QSettings::IniFormat);
